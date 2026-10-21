@@ -1,0 +1,73 @@
+"""Вызов разрешённых LLM: модель по роли шага, JSON-ответ, кэш на диске, повторы, журнал расхода."""
+import hashlib
+import json
+import re
+import sqlite3
+import threading
+import time
+
+from openai import OpenAI
+
+from alfa_ml import config
+
+_client = OpenAI(api_key=config.LLM_API_KEY, base_url=config.LLM_BASE_URL, timeout=180, max_retries=0)
+_db = sqlite3.connect(config.STATE_DIR / "llm_cache.sqlite", check_same_thread=False)
+_db.execute("create table if not exists cache (k text primary key, model text, response text, cost real, ts real)")
+_lock = threading.Lock()
+
+
+class LLMError(RuntimeError):
+    pass
+
+
+def _key(model: str, system: str, user: str) -> str:
+    return hashlib.sha256(f"{model}\n{system}\n{user}".encode()).hexdigest()
+
+
+def _parse_json(text: str) -> dict:
+    """Модели иногда оборачивают JSON в ```json …``` или добавляют текст вокруг."""
+    m = re.search(r"\{.*\}", text, re.S)
+    if not m:
+        raise LLMError(f"в ответе нет JSON: {text[:200]}")
+    return json.loads(m.group(0))
+
+
+def ask_json(role: str, system: str, user: str, *, retries: int = 3) -> tuple[dict, dict]:
+    """Возвращает (JSON-ответ, метаданные вызова для трассировки)."""
+    model = config.MODELS[role]
+    reasoning = config.REASONING[role]
+    k = _key(model + ("+r" if reasoning else ""), system, user)
+    with _lock:
+        row = _db.execute("select response, cost from cache where k=?", (k,)).fetchone()
+    if row:
+        return json.loads(row[0]), {"model": model, "cached": True, "cost": 0.0}
+    last = None
+    for attempt in range(1, retries + 1):
+        try:
+            t = time.time()
+            r = _client.chat.completions.create(
+                model=model, temperature=0,
+                messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
+                extra_body={} if reasoning else {"reasoning": {"enabled": False}},
+            )
+            text = r.choices[0].message.content or ""
+            data = _parse_json(text)
+            cost = float(getattr(r.usage, "cost", 0) or 0)
+            with _lock:
+                _db.execute("insert or replace into cache values (?,?,?,?,?)",
+                            (k, model, json.dumps(data, ensure_ascii=False), cost, time.time()))
+                _db.commit()
+            return data, {"model": model, "cached": False, "cost": cost,
+                          "tokens": r.usage.total_tokens, "sec": round(time.time() - t, 1)}
+        except Exception as e:  # сеть, обрыв прокси, кривой JSON — повторяем
+            last = e
+            if "Budget has been exceeded" in str(e):
+                break
+            time.sleep(3 * attempt)
+    raise LLMError(f"{model}: {type(last).__name__}: {str(last)[:300]}")
+
+
+def spent_today() -> float:
+    with _lock:
+        row = _db.execute("select coalesce(sum(cost),0) from cache where ts > ?", (time.time() - 86400,)).fetchone()
+    return row[0]

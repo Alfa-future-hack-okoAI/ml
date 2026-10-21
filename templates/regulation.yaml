@@ -1,0 +1,39 @@
+id: regulation
+version: 1
+title: Налоги, регулирование и госзакупки
+description: >
+  Изменения налогов (НДС, налог на прибыль, страховые взносы), отраслевое регулирование, требования
+  к маркировке, лицензированию, отчётности, госзакупки и госпрограммы, субсидии, бюджет.
+keywords: [налог, НДС, взнос, закон, постановлени, регулировани, маркировк, лиценз, госзакуп, субсиди, бюджет, Минфин]
+table:
+  - {name: measure, type: text, description: "Какая мера"}
+  - {name: effective_date, type: text, description: "С какой даты действует (если есть)"}
+  - {name: burden, type: enum, values: [more, less, neutral, unknown], description: "Нагрузка на бизнес растёт / снижается"}
+  - {name: sectors, type: text, description: "Отрасли, которых касается мера"}
+calculations: {}
+rules:
+  - when: "t.burden == 'more' and a.okved_hit"
+    status: high_risk
+    level: medium
+    channel: Регуляторная нагрузка
+    because: "Мера касается отрасли компании и увеличивает нагрузку"
+    uses: [okved_section]
+  - when: "t.burden == 'less' and a.okved_hit"
+    status: opportunity
+    level: medium
+    channel: Господдержка и послабления
+    because: "Мера касается отрасли компании и снижает нагрузку или даёт поддержку"
+    uses: [okved_section]
+  - when: "t.burden == 'more' and not a.okved_hit"
+    status: unaccounted
+    level: low
+    channel: Общая регуляторная нагрузка
+    because: "Мера общая, прямой связи с отраслью компании не найдено"
+    uses: []
+relevance:
+  - {when: "a.okved_hit", weight: 0.5, why: "Мера касается отрасли компании", uses: [okved_section]}
+  - {when: "c.is_large", weight: 0.1, why: "Крупный бизнес — главный адресат налоговых изменений", uses: [is_large]}
+bank_query: бюджет налоги дефицит Минфин регулирование
+card_guidance: >
+  Укажи дату вступления меры в силу, если она есть в новости. Действия — конкретные: что проверить,
+  к какой дате, кого привлечь.

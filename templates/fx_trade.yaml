@@ -1,0 +1,48 @@
+id: fx_trade
+version: 1
+title: Курс рубля, импорт-экспорт и санкции
+description: >
+  Курс рубля к доллару, евро, юаню; пошлины, таможенное регулирование, санкции, платежи за рубеж,
+  логистика импорта и экспорта, отношения с торговыми партнёрами (Китай, Турция, ОАЭ, Индия, СНГ).
+keywords: [курс рубля, юань, доллар, евро, пошлин, таможн, санкци, импорт, экспорт, параллельный импорт, платежи]
+table:
+  - {name: currency, type: text, description: "Валюта или валюты, о которых идёт речь"}
+  - {name: rub_move, type: enum, values: [weaker, stronger, none, unknown], description: "Рубль ослаб / укрепился"}
+  - {name: move_pct, type: number, description: "Изменение курса, % (если есть)"}
+  - {name: countries, type: text, description: "Страны, которых касается новость, через запятую"}
+  - {name: trade_barrier, type: bool, description: "Новость о новых пошлинах, ограничениях, санкциях или проблемах с платежами"}
+calculations:
+  country_overlap: "any_in(c.fts_countries, a.countries)"
+rules:
+  - when: "c.has_foreign_trade and t.rub_move == 'weaker'"
+    status: high_risk
+    level: medium
+    channel: Стоимость импорта
+    because: "Компания ведёт ВЭД; ослабление рубля удорожает закупки за рубежом"
+    uses: [has_foreign_trade, fts_countries]
+  - when: "c.has_foreign_trade and t.rub_move == 'stronger'"
+    status: opportunity
+    level: low
+    channel: Стоимость импорта
+    because: "Компания ведёт ВЭД; укрепление рубля удешевляет закупки за рубежом"
+    uses: [has_foreign_trade, fts_countries]
+  - when: "x.country_overlap and t.trade_barrier"
+    status: high_risk
+    level: high
+    channel: Торговля со страной-партнёром
+    because: "Новость касается страны, с которой компания ведёт внешнюю торговлю"
+    uses: [fts_countries]
+  - when: "c.okved_section == 'G' and t.rub_move == 'weaker' and not c.has_foreign_trade"
+    status: high_risk
+    level: low
+    channel: Закупочные цены у поставщиков
+    because: "Торговая компания; поставщики переложат удорожание импорта в цены"
+    uses: [okved_section]
+relevance:
+  - {when: "c.has_foreign_trade", weight: 0.45, why: "Компания ведёт внешнюю торговлю", uses: [has_foreign_trade]}
+  - {when: "x.country_overlap", weight: 0.35, why: "Новость касается страны-партнёра по ВЭД", uses: [fts_countries]}
+  - {when: "c.okved_section in ('G', 'C')", weight: 0.15, why: "Торговля и производство чувствительны к курсу", uses: [okved_section]}
+bank_query: курс рубля прогноз доллар юань ослабление
+card_guidance: >
+  Свяжи событие со странами ВЭД компании, если они совпадают. Не выдумывай долю импорта в
+  себестоимости — её в данных нет; если она важна, задай её как вопрос для уточнения.

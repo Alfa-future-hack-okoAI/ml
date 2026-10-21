@@ -1,0 +1,19 @@
+# ML-сервис. RabbitMQ поднимает News-Collector-Service (его compose); сюда — только адрес.
+services:
+  ml:
+    build: .
+    env_file: .env
+    environment:
+      RABBITMQ_URL: ${RABBITMQ_DOCKER_URL:-amqp://news:news_local@host.docker.internal:25672/news}
+      DATA_DIR: /data
+      STATE_DIR: /state
+    volumes:
+      - ${DATA_HOST_DIR:-./От организаторов данные для участников}:/data:ro
+      - ml-state:/state
+    ports:
+      - "${ML_PORT:-8090}:8090"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped
+volumes:
+  ml-state:

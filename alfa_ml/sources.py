@@ -1,0 +1,124 @@
+"""Хранилище источников: текст режется на предложения со стабильными ID, по ID проверяются цитаты."""
+import re
+from datetime import datetime
+from functools import lru_cache
+
+import snowballstemmer
+from rank_bm25 import BM25Okapi
+from razdel import sentenize, tokenize
+
+from alfa_ml import config
+from alfa_ml.contracts import Sentence
+
+_NORM = str.maketrans({"–": "-", "—": "-", "«": '"', "»": '"', "ё": "е", " ": " "})
+
+
+def norm(text: str) -> str:
+    """Нормализация для сравнения цитат: переносы слов, тире, кавычки, пробелы, регистр."""
+    # Дефисы убираем с обеих сторон сравнения: перенос «ре-\nлиза» и «пресс-релиз» сравниваются одинаково.
+    text = re.sub(r"-\s*\n\s*", "", text.translate(_NORM)).replace("-", "")
+    return re.sub(r"\s+", " ", text).strip().lower()
+
+
+def split(doc_prefix: str, kind: str, doc: str, text: str, **meta) -> list[Sentence]:
+    """Режет текст на предложения; для многострочного текста считает номера строк."""
+    out = []
+    line_starts = [0] + [m.end() for m in re.finditer("\n", text)]
+    for n, s in enumerate(sentenize(text), start=1):
+        body = s.text.strip()
+        if len(body) < 3:
+            continue
+        line_start = sum(1 for p in line_starts if p <= s.start)
+        line_end = sum(1 for p in line_starts if p <= s.stop - 1)
+        out.append(Sentence(id=f"{doc_prefix}:s{n}", kind=kind, doc=doc, text=re.sub(r"\s+", " ", body),
+                            char_start=s.start, char_end=s.stop, line_start=line_start, line_end=line_end, **meta))
+    return out
+
+
+# ── аналитика Альфа-Банка: дословный слой Tesseract (pNN.txt) ────────────────
+_DISCLAIMER_RE = re.compile(r"Альфа-Банк, 20\d\d г\. Все права защищены.*", re.S)
+
+
+_MONTHS = {m: i for i, m in enumerate(["января", "февраля", "марта", "апреля", "мая", "июня", "июля",
+                                       "августа", "сентября", "октября", "ноября", "декабря"], start=1)}
+
+
+def _doc_date(first_page: str, doc: str) -> datetime | None:
+    """Дата отчёта: «11 сентября 2026» на первой странице, иначе дата в имени файла (14092026, 15Apr2021)."""
+    m = re.search(r"(\d{1,2}) (" + "|".join(_MONTHS) + r") (20\d\d)", first_page)
+    if m:
+        return datetime(int(m.group(3)), _MONTHS[m.group(2)], int(m.group(1)))
+    m = re.search(r"(\d{2})(\d{2})(20\d\d)", doc)
+    if m:
+        return datetime(int(m.group(3)), int(m.group(2)), int(m.group(1)))
+    m = re.search(r"(20\d\d)", doc) or re.search(r"(20\d\d)", first_page)
+    return datetime(int(m.group(1)), 1, 1) if m else None
+
+
+_LAT2CYR = str.maketrans("ABCEHKMOPTXaceopxy", "АВСЕНКМОРТХасеорху")
+_LOOKALIKE = re.compile(r"\b[ABCEHKMOPTXaceopxy]{1,3}\b")
+
+
+def fix_lookalikes(text: str) -> str:
+    """Tesseract rus+eng местами пишет русские «не», «на», «в» латиницей («He», «Ha», «B»).
+    Токен только из латинских букв-двойников переводим в кириллицу, если вокруг кириллица."""
+    def repl(m):
+        around = text[max(0, m.start() - 12):m.end() + 12]
+        return m.group(0).translate(_LAT2CYR) if len(re.findall("[а-яё]", around, re.I)) > 6 else m.group(0)
+    return _LOOKALIKE.sub(repl, text)
+
+
+@lru_cache(maxsize=1)
+def alfa_sentences() -> tuple[Sentence, ...]:
+    out = []
+    for folder in sorted(p for p in config.ANALYTICS_DIR.iterdir() if p.is_dir()):
+        pages = sorted(folder.glob("p*.txt"))
+        if not pages:
+            continue
+        date = _doc_date(pages[0].read_text(encoding="utf-8"), folder.name)
+        for txt in pages:
+            # 1-я строка файла — служебный комментарий; номера строк в Sentence считаются от 2-й строки файла
+            body = fix_lookalikes(_DISCLAIMER_RE.sub("", txt.read_text(encoding="utf-8").split("\n", 1)[1]))
+            out += split(f"alfa:{folder.name}:p{int(txt.stem[1:])}", "alfa", folder.name, body,
+                         page=int(txt.stem[1:]), published_at=date)
+    return tuple(out)
+
+
+_stem = snowballstemmer.stemmer("russian")
+
+
+def terms(text: str) -> list[str]:
+    """Слова → основы: без стемминга BM25 не сопоставит «ставке» и «ставки» (нужный отчёт не находился)."""
+    return _stem.stemWords([t.text.lower().replace("ё", "е") for t in tokenize(text) if t.text.isalnum()])
+
+
+@lru_cache(maxsize=1)
+def _alfa_index():
+    sents = alfa_sentences()
+    return BM25Okapi([terms(s.text) for s in sents]), sents
+
+
+def search_alfa(query: str, k: int = 6, now: datetime | None = None) -> list[Sentence]:
+    """Поиск по аналитике банка: BM25 по словам × свежесть отчёта (полгода — вес падает вдвое).
+
+    Свежесть важна: июльский отчёт ждёт ставку 13,5%, сентябрьский пересмотрел прогноз до 14%.
+    """
+    bm25, sents = _alfa_index()
+    now = now or datetime.now()
+    scores = bm25.get_scores(terms(query))
+    def score(i):
+        d = sents[i].published_at
+        age = (now - d).days if d else 3650
+        return scores[i] * 0.5 ** (max(age, 0) / 180)
+    best = sorted(range(len(sents)), key=lambda i: -score(i))[:k]
+    return [sents[i] for i in best if scores[i] > 0]
+
+
+# ── проверка цитат кодом ────────────────────────────────────────────────────
+def quote_found(quote: str | None, source_ids: list[str], store: dict[str, Sentence]) -> bool:
+    """Цитата — подстрока текста процитированных предложений (после нормализации)."""
+    if not quote or not source_ids:
+        return False
+    hay = norm(" ".join(store[i].text for i in source_ids if i in store))
+    q = norm(quote).strip(' ."')
+    return bool(q) and q in hay

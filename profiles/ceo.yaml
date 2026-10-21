@@ -1,0 +1,16 @@
+profile_id: preset:CEO
+version: 1
+role: CEO
+title: Генеральный директор
+channel_weights: {}
+focus_topics: []
+muted_templates: []
+pinned_events: []
+hidden_events: []
+block_order:
+- what_happened
+- why_important
+- consequences
+- actions
+- bank_view
+min_level: low

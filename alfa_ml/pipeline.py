@@ -1,0 +1,299 @@
+"""Конвейер: новость → разбор → сопоставление с компаниями → карточка (агент с проверками)."""
+import time
+import uuid
+from datetime import datetime, timezone
+from functools import lru_cache
+
+import yaml
+from jinja2 import Environment, StrictUndefined
+
+from alfa_ml import config, data, llm, sources
+from alfa_ml import templates as tpl
+from alfa_ml.contracts import (Card, Channel, Claim, CollectedNews, Factor, Match, ProcessedArticle,
+                               Sentence, TableValue, TemplateHit, TraceStep)
+
+_env = Environment(undefined=StrictUndefined, trim_blocks=True, lstrip_blocks=True)
+LEVELS = {"low": 1, "medium": 2, "high": 3}
+
+
+@lru_cache(maxsize=1)
+def prompts() -> dict:
+    return yaml.safe_load((config.ROOT / "prompts" / "prompts.yaml").read_text(encoding="utf-8"))
+
+
+def ask(name: str, **ctx) -> tuple[dict, dict]:
+    p = prompts()[name]
+    return llm.ask_json(p["role"], p["system"], _env.from_string(p["user"]).render(**ctx))
+
+
+class Trace:
+    def __init__(self):
+        self.steps: list[TraceStep] = []
+
+    def add(self, step, t0, summary="", status="ok", **detail):
+        self.steps.append(TraceStep(step=step, status=status, summary=summary, detail=detail,
+                                    duration_ms=int((time.time() - t0) * 1000)))
+
+
+# ── 1. разбор новости ───────────────────────────────────────────────────────
+TRIAGE_MIN = 3   # ниже — новость не идёт в полный разбор (бюджет: дешёвая модель по заголовку)
+
+
+def process_article(news: CollectedNews, event_id: str | None = None) -> ProcessedArticle:
+    text = news.content or news.rss_description or ""
+    tri, _ = ask("triage", title=news.title, lead=(news.rss_description or text)[:400])
+    imp = max(1, min(5, int(tri.get("importance", 1))))
+    if imp < TRIAGE_MIN:
+        return ProcessedArticle(news_id=news.id, event_id=event_id or news.id, title=news.title, url=news.url,
+                                published_at=news.published_at, source=news.source, summary=news.title,
+                                importance=imp)
+    sents = sources.split(f"news:{news.id}", "news", news.title, f"{news.title}.\n{text}",
+                          url=news.url, published_at=news.published_at)[:60]   # ~60 предложений хватает, дальше — хвосты статей
+    store = {s.id: s for s in sents}
+    out, _meta = ask("process_article", sentences=sents, templates=list(tpl.load_all().values()))
+    hits = []
+    known = tpl.load_all()
+    for h in out.get("templates", []) or []:
+        t = known.get(h.get("id"))
+        if not t:
+            continue
+        table = []
+        for v in h.get("table", []) or []:
+            ids = [i for i in v.get("source_ids", []) or [] if i in store]
+            ok = sources.quote_found(v.get("quote"), ids, store)
+            # значение без найденной цитаты в таблицу не берём: правила не должны срабатывать на выдумке
+            table.append(TableValue(name=v.get("name", ""), value=v.get("value") if ok else None,
+                                    source_ids=ids if ok else [], quote=v.get("quote") if ok else None))
+        hits.append(TemplateHit(template_id=t.id, template_version=t.version,
+                                confidence=float(h.get("confidence", 0.5)), table=table))
+    return ProcessedArticle(
+        news_id=news.id, event_id=event_id or news.id, title=news.title, url=news.url,
+        published_at=news.published_at, source=news.source, summary=out.get("summary", news.title),
+        importance=max(1, min(5, int(out.get("importance", 1)))),
+        okved_sections=[s for s in out.get("okved_sections", []) if s in data.SECTION_NAMES],
+        regions=out.get("regions", []) or [], countries=[c.upper() for c in out.get("countries", []) or []],
+        entities=out.get("entities", []) or [], templates=hits, sentences=sents)
+
+
+# ── 2. сопоставление с компанией (детерминированно, по шаблонам) ────────────
+def _article_ctx(a: ProcessedArticle, c: dict) -> dict:
+    cp = max(tpl._share(c["buyers"], a.okved_sections), tpl._share(c["suppliers"], a.okved_sections))
+    return {"okved_hit": c["okved_section"] in a.okved_sections, "region_hit": c["region"] in a.regions,
+            "counterparty_hit": cp, "countries": a.countries, "importance": a.importance}
+
+
+def _table(hit: TemplateHit) -> dict:
+    return {v.name: v.value for v in hit.table}
+
+
+def match(a: ProcessedArticle, uid: str, company: dict | None = None) -> Match:
+    c = company or data.context(uid)[0]
+    actx = _article_ctx(a, c)
+    factors = []
+    known = tpl.load_all()
+    for hit in a.templates:
+        t = known.get(hit.template_id)
+        if not t:
+            continue
+        for b in t.relevance:
+            try:
+                if tpl.evaluate(b.when, c, _table(hit), {}, actx):
+                    factors.append(Factor(name=f"{t.id}: {b.why}", weight=round(b.weight * hit.confidence, 3),
+                                          source_ids=tpl.source_ids_for(uid, b.uses), why=b.why))
+            except Exception:
+                continue
+    raw = sum(f.weight for f in factors)
+    score = round(min(1.0, raw) * (0.4 + 0.15 * a.importance), 3)   # важность новости 1–5 масштабирует связь
+    return Match(event_id=a.event_id, company_id=uid, score=score, factors=factors)
+
+
+def channels(a: ProcessedArticle, uid: str, company: dict) -> list[Channel]:
+    actx = _article_ctx(a, company)
+    out = []
+    known = tpl.load_all()
+    for hit in a.templates:
+        t = known.get(hit.template_id)
+        if not t:
+            continue
+        table = _table(hit)
+        calc = {}
+        for name, expr in t.calculations.items():
+            try:
+                calc[name] = tpl.evaluate(expr, company, table, calc, actx)
+            except Exception:
+                calc[name] = None
+        table_ids = [i for v in hit.table for i in v.source_ids]
+        for n, r in enumerate(t.rules):
+            try:
+                fired = tpl.evaluate(r.when, company, table, calc, actx)
+            except Exception:
+                fired = False
+            if fired:
+                out.append(Channel(template_id=t.id, channel=r.channel, status=r.status, level=r.level,
+                                   because=r.because,
+                                   source_ids=tpl.source_ids_for(uid, r.uses) + table_ids + [f"template:{t.id}@v{t.version}:rule:{n}"]))
+    return out
+
+
+# ── 3. агент карточки: план → инструменты → черновик → проверки → ≤1 доработка ──
+def _template_sentence(ch: Channel) -> list[Sentence]:
+    out = []
+    for i in ch.source_ids:
+        if i.startswith("template:"):
+            out.append(Sentence(id=i, kind="template", doc=f"Шаблон {ch.template_id}",
+                                text=f"Правило «{ch.channel}»: {ch.because}."))
+    return out
+
+
+class Aliases:
+    """Короткие ID источников для промпта (N1, C2, B3, T1): модели искажают длинные UUID в ID,
+    и ссылка теряется. В карточку попадают полные ID."""
+    PREFIX = {"news": "N", "company": "C", "alfa": "B", "template": "T", "profile": "P", "calc": "X"}
+
+    def __init__(self):
+        self.to_full, self.to_short, self._n = {}, {}, {}
+
+    def wrap(self, sents: list[Sentence]) -> list[Sentence]:
+        out = []
+        for s in sents:
+            if s.id not in self.to_short:
+                p = self.PREFIX[s.kind]
+                self._n[p] = self._n.get(p, 0) + 1
+                short = f"{p}{self._n[p]}"
+                self.to_short[s.id], self.to_full[short] = short, s.id
+            out.append(s.model_copy(update={"id": self.to_short[s.id]}))
+        return out
+
+    def full(self, ids) -> list[str]:
+        ids = ids if isinstance(ids, list) else [ids]
+        return [self.to_full.get(str(i).strip("[] "), str(i)) for i in ids]
+
+
+def build_card(a: ProcessedArticle, uid: str) -> Card:
+    tr = Trace()
+    t0 = time.time()
+    company, company_src = data.context(uid)
+    m = match(a, uid, company)
+    chans = channels(a, uid, company)
+    tr.add("plan", t0, f"шаблоны: {[h.template_id for h in a.templates]}; каналов сработало: {len(chans)}",
+           templates=[h.template_id for h in a.templates], channels=[c.channel for c in chans],
+           factors=[f.name for f in m.factors])
+
+    # инструмент: аналитика банка; если пусто — агент переформулирует запрос (адаптация)
+    t0 = time.time()
+    known = tpl.load_all()
+    query = " ".join(known[h.template_id].bank_query for h in a.templates if h.template_id in known).strip() or a.summary
+    bank = sources.search_alfa(query, k=6)
+    status = "ok"
+    if len(bank) < 2:
+        new_q, _ = ask("bank_query", summary=a.summary, query=query)
+        bank = sources.search_alfa(new_q.get("query", a.summary), k=6)
+        status, query = "revised", f"{query} → {new_q.get('query')}"
+    tr.add("search_bank_analytics", t0, f"запрос: {query}; найдено {len(bank)}", status=status,
+           found=[s.id for s in bank])
+
+    store: dict[str, Sentence] = {s.id: s for s in a.sentences}
+    store.update(company_src)
+    store.update({s.id: s for s in bank})
+    for ch in chans:
+        store.update({s.id: s for s in _template_sentence(ch)})
+
+    guidance = " ".join(known[h.template_id].card_guidance for h in a.templates if h.template_id in known)
+    al = Aliases()
+    p_news, p_company, p_bank = al.wrap(a.sentences[:25]), al.wrap(list(company_src.values())), al.wrap(bank)
+    p_chans = []
+    for ch in chans:
+        al.wrap([store[i] for i in ch.source_ids if i in store])
+        p_chans.append(ch.model_copy(update={"source_ids": [al.to_short.get(i, i) for i in ch.source_ids]}))
+    feedback: list[str] = []
+    best = None
+    for attempt in (1, 2):
+        t0 = time.time()
+        draft, meta = ask("card", news=p_news, company=p_company, channels=p_chans,
+                          bank=p_bank, guidance=guidance, feedback=feedback)
+        blocks = {}
+        for k in ("what_happened", "why_important", "consequences", "actions", "bank_view"):
+            blocks[k] = []
+            for x in draft.get(k, []) or []:
+                d = _claim(x)
+                d["source_ids"] = al.full(d["source_ids"])
+                blocks[k].append(Claim(**d))
+        tr.add("draft_card", t0, f"попытка {attempt}", model=meta["model"], cached=meta["cached"])
+
+        # проверка 1 — кодом: дословность цитат, существование источников
+        t0 = time.time()
+        feedback = []
+        for k, claims in blocks.items():
+            for cl in claims:
+                cl.source_ids = [i for i in cl.source_ids if i in store]
+                if cl.kind in ("fact", "bank"):
+                    cl.verified = sources.quote_found(cl.quote, cl.source_ids, store)
+                    if not cl.verified:
+                        feedback.append(f"«{cl.text[:80]}»: цитата не найдена дословно в {[al.to_short.get(i, i) for i in cl.source_ids]}")
+                    if cl.kind == "bank" and not all(i.startswith("alfa:") for i in cl.source_ids):
+                        feedback.append(f"«{cl.text[:80]}»: kind=bank допустим только со ссылкой на аналитику Альфа-Банка")
+                        cl.verified = False
+                elif not cl.source_ids:
+                    feedback.append(f"«{cl.text[:80]}»: у вывода нет источников")
+        tr.add("check_quotes", t0, f"замечаний: {len(feedback)}", status="ok" if not feedback else "revised",
+               issues=feedback)
+
+        # проверка 2 — LLM другой модели: подтверждают ли источники утверждения
+        t0 = time.time()
+        flat = [c for k in blocks for c in blocks[k]]
+        try:
+            used = sorted({i for c in flat for i in c.source_ids})
+            short_claims = [c.model_copy(update={"source_ids": [al.to_short.get(i, i) for i in c.source_ids]}) for c in flat]
+            verdict, meta = ask("check", sources=al.wrap([store[i] for i in used]), claims=short_claims)
+            for v in verdict.get("verdicts", []):
+                i = v.get("i")
+                if isinstance(i, int) and 0 <= i < len(flat):
+                    flat[i].grounded = bool(v.get("grounded"))
+                    if not flat[i].grounded:
+                        feedback.append(f"«{flat[i].text[:80]}»: не подтверждается источниками — {v.get('reason', '')}")
+            tr.add("check_grounding", t0, f"не подтверждено: {sum(1 for c in flat if c.grounded is False)}",
+                   status="ok" if all(c.grounded is not False for c in flat) else "revised", model=meta["model"])
+        except llm.LLMError as e:
+            tr.add("check_grounding", t0, "проверка недоступна — карточка пропущена без неё", status="error", error=str(e))
+        # доработка может выйти хуже исходника — оставляем версию с меньшим числом замечаний
+        if best is None or len(feedback) < best[1]:
+            best = (blocks, len(feedback))
+        if not feedback:
+            break
+    blocks = best[0]
+    tr.add("select_version", time.time(), f"выбрана версия с {best[1]} замечаниями")
+
+    # непроверенное не показываем как факт: фальшивые цитаты отбрасываем, неподтверждённые выводы — в гипотезы
+    hyp = []
+    for k in blocks:
+        kept = []
+        for c in blocks[k]:
+            if c.kind in ("fact", "bank") and not c.verified:
+                continue
+            if c.kind == "ai" and c.grounded is False and k != "actions":
+                c.kind = "hypothesis"
+                hyp.append(c)
+                continue
+            kept.append(c)
+        blocks[k] = kept
+    used = {i for k in blocks for c in blocks[k] for i in c.source_ids} | {i for c in hyp for i in c.source_ids}
+    used |= {i for ch in chans for i in ch.source_ids} | {i for f in m.factors for i in f.source_ids}
+    top = max(chans, key=lambda c: LEVELS[c.level], default=None)
+    return Card(card_id=f"card_{a.event_id}_{uid}", event_id=a.event_id, company_id=uid,
+                status=top.status if top else "unaccounted", level=top.level if top else "low", score=m.score,
+                **blocks, hypotheses=hyp, channels=chans, factors=m.factors,
+                sources={i: store[i] for i in sorted(used) if i in store}, disclaimer=config.DISCLAIMER,
+                trace=tr.steps, created_at=datetime.now(timezone.utc))
+
+
+def _claim(x) -> dict:
+    if isinstance(x, str):
+        return {"text": x, "kind": "ai", "source_ids": []}
+    kind = x.get("kind") if x.get("kind") in ("fact", "bank", "ai", "hypothesis") else "ai"
+    ids = x.get("source_ids") or []
+    return {"text": x.get("text", ""), "kind": kind, "source_ids": ids if isinstance(ids, list) else [ids],
+            "quote": x.get("quote")}
+
+
+def new_id() -> str:
+    return uuid.uuid4().hex[:12]

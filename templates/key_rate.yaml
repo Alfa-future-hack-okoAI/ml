@@ -1,0 +1,55 @@
+id: key_rate
+version: 1
+title: Ключевая ставка и стоимость денег
+description: >
+  Решения и сигналы Банка России по ключевой ставке, денежно-кредитной политике, ставкам по кредитам
+  и депозитам, доходностям ОФЗ, условиям кредитования бизнеса.
+keywords: [ключевая ставка, ключевую ставку, Банк России, ЦБ, ДКП, ставки по кредитам, ОФЗ, кредитование]
+table:
+  - {name: rate_new, type: number, description: "Значение ключевой ставки после решения, % годовых (если есть)"}
+  - {name: rate_change_pp, type: number, description: "Изменение ставки, п.п. (0 — без изменений, если есть)"}
+  - {name: direction, type: enum, values: [up, down, hold, unknown], description: "Направление: повышение, снижение, сохранение"}
+  - {name: signal, type: enum, values: [tighter, softer, neutral, unknown], description: "Тон сигнала о будущих решениях"}
+calculations:
+  money_stays_expensive: "t.direction in ('up', 'hold') or t.signal == 'tighter'"
+rules:
+  - when: "c.has_credit and x.money_stays_expensive"
+    status: high_risk
+    level: medium
+    channel: Стоимость заёмных средств
+    because: "У компании есть кредитные продукты, а ставка не снижается — обслуживание долга не подешевеет"
+    uses: [has_credit]
+  - when: "c.has_leasing and x.money_stays_expensive"
+    status: high_risk
+    level: low
+    channel: Стоимость лизинга
+    because: "У компании есть лизинг; ставки по новым договорам останутся высокими"
+    uses: [has_leasing]
+  - when: "c.has_credit and t.direction == 'down'"
+    status: opportunity
+    level: medium
+    channel: Рефинансирование долга
+    because: "Снижение ставки открывает окно для рефинансирования кредитов"
+    uses: [has_credit]
+  - when: "c.has_deposit and x.money_stays_expensive"
+    status: opportunity
+    level: low
+    channel: Доходность свободных средств
+    because: "У компании есть депозиты; высокие ставки сохраняют доходность размещения"
+    uses: [has_deposit]
+  - when: "c.okved_section in ('F', 'L') and x.money_stays_expensive"
+    status: high_risk
+    level: medium
+    channel: Спрос, зависящий от кредита и ипотеки
+    because: "Строительство и недвижимость зависят от доступности ипотеки и проектного финансирования"
+    uses: [okved_section]
+relevance:
+  - {when: "True", weight: 0.25, why: "Ставка влияет на стоимость денег для любого бизнеса", uses: []}
+  - {when: "c.has_credit", weight: 0.35, why: "Есть кредитные продукты", uses: [has_credit]}
+  - {when: "c.has_leasing", weight: 0.15, why: "Есть лизинг", uses: [has_leasing]}
+  - {when: "c.okved_section in ('F', 'L')", weight: 0.2, why: "Отрасль зависит от ипотеки и проектного финансирования", uses: [okved_section]}
+  - {when: "c.has_deposit", weight: 0.1, why: "Есть депозиты", uses: [has_deposit]}
+bank_query: ключевая ставка прогноз ЦБ РФ на конец года пауза снижение
+card_guidance: >
+  Объясни, как решение по ставке меняет стоимость обслуживания долга и доступность кредита для этой
+  компании. Если банк дал прогноз ставки — приведи его дословно с датой отчёта.

@@ -1,0 +1,22 @@
+profile_id: preset:CFO
+version: 1
+role: CFO
+title: Финансовый директор
+channel_weights:
+  key_rate: 1.5
+  fx_trade: 1.3
+  regulation: 1.2
+focus_topics:
+- кредит
+- долг
+- ликвидность
+muted_templates: []
+pinned_events: []
+hidden_events: []
+block_order:
+- what_happened
+- consequences
+- bank_view
+- why_important
+- actions
+min_level: low
