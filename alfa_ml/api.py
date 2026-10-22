@@ -10,9 +10,9 @@ import uvicorn
 from fastapi import Body, FastAPI, HTTPException
 from pydantic import BaseModel
 
-from alfa_ml import config, data, llm, service, store
+from alfa_ml import data, features, llm, service, store
 from alfa_ml import templates as tpl
-from alfa_ml.contracts import CollectedNews
+from alfa_ml.contracts import AiPreparationRequested, CollectedNews
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
@@ -79,13 +79,37 @@ def card(card_id: str):
     return store.card(card_id) or _404()
 
 
-@app.post("/v1/cards/build", summary="Построить (перестроить) карточку для пары событие × компания")
+@app.get("/v1/cards/{card_id}/data", summary="Все данные, по которым сделаны выводы карточки: признаки компании, таблица новости, правила")
+def card_data(card_id: str):
+    c = store.card(card_id) or _404()
+    return service.data_used(c)
+
+
+@app.get("/v1/cards/{card_id}/history", summary="Прежние версии карточки")
+def card_history(card_id: str):
+    return store.card_history(card_id)
+
+
+@app.post("/v1/cards/build", summary="Построить карточку для пары событие × компания")
 def build(event_id: str = Body(...), company_id: str = Body(...)):
     from alfa_ml import pipeline
     a = store.article(event_id) or _404()
-    c = pipeline.build_card(a, company_id)
+    c = pipeline.build_card(a, company_id, prev=store.card(f"card_{event_id}_{company_id}"))
     store.save_card(c, a.published_at)
     return c
+
+
+@app.post("/v1/cards/{card_id}/rebuild", summary="Перестроить карточку с уточнением пользователя (новая версия, старая — в истории)")
+def rebuild(card_id: str, instruction: str | None = Body(None, embed=True)):
+    try:
+        return service.rebuild_card(card_id, instruction)
+    except KeyError:
+        _404()
+
+
+@app.post("/v1/prepare", summary="То же, что событие company.ai-preparation.requested: карточки под компанию и роль")
+def prepare(ev: AiPreparationRequested):
+    return service.prepare(ev)
 
 
 class ChatIn(BaseModel):
@@ -122,24 +146,57 @@ def templates():
     return tpl.load_all()
 
 
-@app.post("/v1/templates", summary="Добавить или заменить шаблон (YAML). Проверяется схема и выражения")
-def add_template(yaml_text: str = Body(..., media_type="text/plain")):
+@app.post("/v1/templates", summary="Добавить или заменить шаблон (YAML). Проверяются схема, выражения и имена признаков")
+def add_template(yaml_text: str = Body(..., media_type="text/plain"), author: str | None = None, company_id: str | None = None):
     try:
-        return tpl.save(yaml_text)
+        return tpl.save(yaml_text, author=author, scope=[company_id] if company_id else None)
+    except Exception as e:
+        raise HTTPException(422, str(e))
+
+
+@app.get("/v1/features", summary="Реестр признаков компании: имя, формула, исходные поля, кто добавил")
+def feature_registry():
+    return {"features": features.load_all(), "raw_fields": sorted(data.RAW_FIELDS)}
+
+
+@app.post("/v1/features", summary="Добавить признак (YAML). Проверяются формула и имена полей")
+def add_feature(yaml_text: str = Body(..., media_type="text/plain"), author: str = "user", company_id: str | None = None):
+    try:
+        ft = features.validate(yaml_text, data.RAW_FIELDS)
+        return features.save(ft.model_copy(update={"author": author, "scope": [company_id] if company_id else ft.scope}))
+    except Exception as e:
+        raise HTTPException(422, str(e))
+
+
+@app.get("/v1/drafts/{draft_id}", summary="Черновик шаблона или признака из чата")
+def get_draft(draft_id: str):
+    return store.draft(draft_id) or _404()
+
+
+@app.post("/v1/drafts/{draft_id}/apply", summary="Подтвердить и применить черновик")
+def apply_draft(draft_id: str):
+    try:
+        return service.apply_draft(draft_id)
     except Exception as e:
         raise HTTPException(422, str(e))
 
 
 @app.get("/v1/companies/demo")
 def demo():
-    return [{"id": u, **{k: v for k, v in data.context(u)[0].items() if k not in ("buyers", "suppliers")}}
+    return [{"id": u, **{k: v for k, v in data.context(u)[0].items() if k not in ("buyers", "suppliers", "_src")}}
             for u in data.demo_companies()]
 
 
-@app.get("/v1/companies/{company_id}/context", summary="Признаки компании и предложения-источники для цитирования")
+@app.get("/v1/companies/{company_id}/context",
+         summary="Таблица признаков компании: значение, формула, исходные поля, происхождение; сырые поля; история правок")
 def company(company_id: str):
-    f, src = data.context(company_id)
-    return {"features": f, "sources": src}
+    return service.company_view(company_id)
+
+
+@app.post("/v1/companies/{company_id}/overrides",
+          summary="Уточнить данные компании: set_company_field / add_company_note / revert. Исходные данные не меняются")
+def company_overrides(company_id: str, ops: list[dict] = Body(...), by: str = "user"):
+    return {"applied": service.apply_company_ops(company_id, ops, by), "company": service.company_view(company_id)}
 
 
 def _404():

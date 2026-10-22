@@ -1,0 +1,915 @@
+{
+  "company_id": "6d316e96-f31f-57b6-a029-fe1c730ac2ec",
+  "origin": "account",
+  "context_version": "sha256:634a49bda8b175edc8f5a6b2bbc06df87e6096736cd32f80c5b03dc60d543f37",
+  "features": [
+    {
+      "name": "company_name",
+      "title": "Название",
+      "value": "СтройСнаб «Белодама»",
+      "origin": "account",
+      "source_id": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:company_name",
+      "formula": "r.name",
+      "from_fields": [
+        "name"
+      ],
+      "note": null,
+      "author": "team"
+    },
+    {
+      "name": "okved_code",
+      "title": "Основной ОКВЭД",
+      "value": "46.73.6",
+      "origin": "account",
+      "source_id": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:okved_code",
+      "formula": "r.mainokved_code",
+      "from_fields": [
+        "mainokved_code",
+        "mainokved_name"
+      ],
+      "note": null,
+      "author": "team"
+    },
+    {
+      "name": "okved_name",
+      "title": "Название основного ОКВЭД",
+      "value": "Торговля оптовая прочими строительными материалами и изделиями",
+      "origin": "account",
+      "source_id": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:okved_name",
+      "formula": "r.mainokved_name",
+      "from_fields": [
+        "mainokved_name"
+      ],
+      "note": null,
+      "author": "team"
+    },
+    {
+      "name": "okved_section",
+      "title": "Раздел ОКВЭД",
+      "value": "G",
+      "origin": "account",
+      "source_id": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:okved_section",
+      "formula": "okved_section(r.mainokved_code)",
+      "from_fields": [
+        "mainokved_code"
+      ],
+      "note": null,
+      "author": "team"
+    },
+    {
+      "name": "region",
+      "title": "Регион",
+      "value": "Калининградская область",
+      "origin": "account",
+      "source_id": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:region",
+      "formula": "r.region",
+      "from_fields": [
+        "region",
+        "city"
+      ],
+      "note": null,
+      "author": "team"
+    },
+    {
+      "name": "revenue",
+      "title": "Выручка компании за 2025 год, ₽",
+      "value": 7013488.0,
+      "origin": "account",
+      "source_id": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:revenue",
+      "formula": "r.revenue_company",
+      "from_fields": [
+        "revenue_company"
+      ],
+      "note": null,
+      "author": "team"
+    },
+    {
+      "name": "group_revenue",
+      "title": "Выручка группы компаний, ₽",
+      "value": null,
+      "origin": "account",
+      "source_id": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:group_revenue",
+      "formula": "r.group_revenue",
+      "from_fields": [
+        "group_id",
+        "revenue_company"
+      ],
+      "note": null,
+      "author": "team"
+    },
+    {
+      "name": "is_large",
+      "title": "Крупный бизнес (выручка группы > 15 млрд ₽)",
+      "value": false,
+      "origin": "account",
+      "source_id": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:is_large",
+      "formula": "num(f.group_revenue or f.revenue) > 15e9",
+      "from_fields": [
+        "group_revenue",
+        "revenue_company"
+      ],
+      "note": null,
+      "author": "team"
+    },
+    {
+      "name": "client_type",
+      "title": "Статус клиента банка",
+      "value": "CLOSE_CLIENT",
+      "origin": "account",
+      "source_id": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:client_type",
+      "formula": "r.cl_type",
+      "from_fields": [
+        "cl_type"
+      ],
+      "note": null,
+      "author": "team"
+    },
+    {
+      "name": "workers",
+      "title": "Численность сотрудников (ФНС)",
+      "value": "Менее 15",
+      "origin": "account",
+      "source_id": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:workers",
+      "formula": "r.amount_workers_fns_gradation",
+      "from_fields": [
+        "amount_workers_fns_gradation"
+      ],
+      "note": null,
+      "author": "team"
+    },
+    {
+      "name": "age",
+      "title": "Возраст компании, лет",
+      "value": "8-15",
+      "origin": "account",
+      "source_id": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:age",
+      "formula": "r.company_age_years_gradation",
+      "from_fields": [
+        "company_age_years_gradation"
+      ],
+      "note": null,
+      "author": "team"
+    },
+    {
+      "name": "stage",
+      "title": "Стадия развития",
+      "value": "Оптимизация",
+      "origin": "account",
+      "source_id": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:stage",
+      "formula": "r.eco_mark_label",
+      "from_fields": [
+        "eco_mark_label"
+      ],
+      "note": null,
+      "author": "team"
+    },
+    {
+      "name": "ownership",
+      "title": "Форма собственности",
+      "value": "ЧАСТНАЯ СОБСТВЕННОСТЬ",
+      "origin": "account",
+      "source_id": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:ownership",
+      "formula": "r.okfs_name",
+      "from_fields": [
+        "okfs_name"
+      ],
+      "note": null,
+      "author": "team"
+    },
+    {
+      "name": "negative_mark",
+      "title": "Негативная отметка",
+      "value": false,
+      "origin": "account",
+      "source_id": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:negative_mark",
+      "formula": "bool(r.negativemark)",
+      "from_fields": [
+        "negativemark"
+      ],
+      "note": null,
+      "author": "team"
+    },
+    {
+      "name": "has_rko",
+      "title": "Есть РКО в Альфа-Банке",
+      "value": false,
+      "origin": "account",
+      "source_id": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:has_rko",
+      "formula": "bool(r.cl_product_rko_mark)",
+      "from_fields": [
+        "cl_product_rko_mark"
+      ],
+      "note": null,
+      "author": "team"
+    },
+    {
+      "name": "has_guarantee",
+      "title": "Есть банковские гарантии",
+      "value": false,
+      "origin": "account",
+      "source_id": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:has_guarantee",
+      "formula": "bool(r.cl_product_gar_mark)",
+      "from_fields": [
+        "cl_product_gar_mark"
+      ],
+      "note": null,
+      "author": "team"
+    },
+    {
+      "name": "has_credit",
+      "title": "Есть кредит",
+      "value": false,
+      "origin": "account",
+      "source_id": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:has_credit",
+      "formula": "bool(r.cl_product_loa_mark)",
+      "from_fields": [
+        "cl_product_loa_mark"
+      ],
+      "note": null,
+      "author": "team"
+    },
+    {
+      "name": "has_leasing",
+      "title": "Есть лизинг",
+      "value": false,
+      "origin": "account",
+      "source_id": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:has_leasing",
+      "formula": "bool(r.cl_product_lea_mark)",
+      "from_fields": [
+        "cl_product_lea_mark"
+      ],
+      "note": null,
+      "author": "team"
+    },
+    {
+      "name": "has_deposit",
+      "title": "Есть депозит",
+      "value": false,
+      "origin": "account",
+      "source_id": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:has_deposit",
+      "formula": "bool(r.cl_product_dep_mark)",
+      "from_fields": [
+        "cl_product_dep_mark"
+      ],
+      "note": null,
+      "author": "team"
+    },
+    {
+      "name": "has_payroll",
+      "title": "Есть зарплатный проект",
+      "value": false,
+      "origin": "account",
+      "source_id": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:has_payroll",
+      "formula": "bool(r.cl_product_zpp_mark)",
+      "from_fields": [
+        "cl_product_zpp_mark"
+      ],
+      "note": null,
+      "author": "team"
+    },
+    {
+      "name": "has_factoring",
+      "title": "Есть факторинг",
+      "value": false,
+      "origin": "account",
+      "source_id": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:has_factoring",
+      "formula": "bool(r.factoring_mark)",
+      "from_fields": [
+        "factoring_mark"
+      ],
+      "note": null,
+      "author": "team"
+    },
+    {
+      "name": "has_foreign_trade",
+      "title": "Ведёт внешнеэкономическую деятельность (ФТС)",
+      "value": false,
+      "origin": "account",
+      "source_id": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:has_foreign_trade",
+      "formula": "bool(r.fts_flag) or len(r.fts_countries or []) > 0",
+      "from_fields": [
+        "fts_flag",
+        "fts_country_name"
+      ],
+      "note": null,
+      "author": "team"
+    },
+    {
+      "name": "fts_countries",
+      "title": "Страны ВЭД",
+      "value": [],
+      "origin": "account",
+      "source_id": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:fts_countries",
+      "formula": "r.fts_countries or []",
+      "from_fields": [
+        "fts_country_name"
+      ],
+      "note": null,
+      "author": "team"
+    },
+    {
+      "name": "buyers",
+      "title": "Поступления от контрагентов с 1 января",
+      "value": {
+        "total_rub": 0,
+        "count": 0,
+        "top1_share": null,
+        "known_share": 0,
+        "sections": {}
+      },
+      "origin": "account",
+      "source_id": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:buyers",
+      "formula": "r.buyers",
+      "from_fields": [
+        "payments"
+      ],
+      "note": null,
+      "author": "team"
+    },
+    {
+      "name": "suppliers",
+      "title": "Платежи контрагентам с 1 января",
+      "value": {
+        "total_rub": 45006000.0,
+        "count": 1,
+        "top1_share": 1.0,
+        "known_share": 0.0,
+        "sections": {}
+      },
+      "origin": "account",
+      "source_id": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:suppliers",
+      "formula": "r.suppliers",
+      "from_fields": [
+        "payments"
+      ],
+      "note": null,
+      "author": "team"
+    },
+    {
+      "name": "buyer_concentration",
+      "title": "Выручка зависит от одного покупателя (доля крупнейшего ≥ 40%)",
+      "value": false,
+      "origin": "account",
+      "source_id": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:buyer_concentration",
+      "formula": "num(f.buyers.top1_share) >= 0.4",
+      "from_fields": [
+        "payments"
+      ],
+      "note": null,
+      "author": "team"
+    },
+    {
+      "name": "supplier_concentration",
+      "title": "Закупки зависят от одного поставщика (доля крупнейшего ≥ 40%)",
+      "value": true,
+      "origin": "account",
+      "source_id": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:supplier_concentration",
+      "formula": "num(f.suppliers.top1_share) >= 0.4",
+      "from_fields": [
+        "payments"
+      ],
+      "note": null,
+      "author": "team"
+    },
+    {
+      "name": "tax_regime",
+      "title": "Налоговый режим",
+      "value": "УСН",
+      "origin": "user",
+      "source_id": "user:6d316e96-f31f-57b6-a029-fe1c730ac2ec:tax_regime",
+      "formula": "r.tax_regime",
+      "from_fields": [
+        "tax_regime"
+      ],
+      "note": "уточнено пользователем: у нас упрощёнка (УСН)",
+      "author": "team"
+    },
+    {
+      "name": "sales_model",
+      "title": "Модель продаж",
+      "value": null,
+      "origin": "account",
+      "source_id": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:sales_model",
+      "formula": "r.sales_model",
+      "from_fields": [
+        "sales_model"
+      ],
+      "note": null,
+      "author": "team"
+    },
+    {
+      "name": "primary_sales_channel",
+      "title": "Основной канал продаж",
+      "value": null,
+      "origin": "account",
+      "source_id": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:primary_sales_channel",
+      "formula": "r.primary_sales_channel",
+      "from_fields": [
+        "primary_sales_channel"
+      ],
+      "note": null,
+      "author": "team"
+    },
+    {
+      "name": "key_vulnerability",
+      "title": "Главная уязвимость бизнеса",
+      "value": null,
+      "origin": "account",
+      "source_id": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:key_vulnerability",
+      "formula": "r.key_vulnerability",
+      "from_fields": [
+        "key_vulnerability"
+      ],
+      "note": null,
+      "author": "team"
+    },
+    {
+      "name": "seasonality",
+      "title": "Сезонность",
+      "value": null,
+      "origin": "account",
+      "source_id": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:seasonality",
+      "formula": "r.seasonality",
+      "from_fields": [
+        "seasonality"
+      ],
+      "note": null,
+      "author": "team"
+    },
+    {
+      "name": "ceo_goal",
+      "title": "Цель руководителя",
+      "value": null,
+      "origin": "account",
+      "source_id": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:ceo_goal",
+      "formula": "r.ceo_goal",
+      "from_fields": [
+        "ceo_goal"
+      ],
+      "note": null,
+      "author": "team"
+    },
+    {
+      "name": "user_notes",
+      "title": "Уточнения пользователя о компании",
+      "value": [
+        "Основной покупатель — федеральные торговые сети."
+      ],
+      "origin": "user",
+      "source_id": "user:6d316e96-f31f-57b6-a029-fe1c730ac2ec:user_notes",
+      "formula": "[]",
+      "from_fields": [],
+      "note": null,
+      "author": "team"
+    },
+    {
+      "name": "avg_supplier_payment",
+      "title": "Средний платёж поставщику",
+      "value": 45006000.0,
+      "origin": "account",
+      "source_id": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:avg_supplier_payment",
+      "formula": "num(r.suppliers.total_rub) / num(r.suppliers.count)",
+      "from_fields": [
+        "suppliers"
+      ],
+      "note": null,
+      "author": "user:85fa0263-d12d-57fa-a431-b3eb278f7fe3:6d316e96-f31f-57b6-a029-fe1c730ac2ec"
+    }
+  ],
+  "sources": {
+    "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:company_name": {
+      "id": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:company_name",
+      "kind": "company",
+      "doc": "Профиль компании СтройСнаб «Белодама» — Account-Service",
+      "text": "Название: СтройСнаб «Белодама».",
+      "page": null,
+      "line_start": null,
+      "line_end": null,
+      "char_start": null,
+      "char_end": null,
+      "url": null,
+      "published_at": null
+    },
+    "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:okved_code": {
+      "id": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:okved_code",
+      "kind": "company",
+      "doc": "Профиль компании СтройСнаб «Белодама» — Account-Service",
+      "text": "Основной ОКВЭД 46.73.6 — Торговля оптовая прочими строительными материалами и изделиями.",
+      "page": null,
+      "line_start": null,
+      "line_end": null,
+      "char_start": null,
+      "char_end": null,
+      "url": null,
+      "published_at": null
+    },
+    "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:okved_section": {
+      "id": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:okved_section",
+      "kind": "company",
+      "doc": "Профиль компании СтройСнаб «Белодама» — Account-Service",
+      "text": "Раздел ОКВЭД G — торговля.",
+      "page": null,
+      "line_start": null,
+      "line_end": null,
+      "char_start": null,
+      "char_end": null,
+      "url": null,
+      "published_at": null
+    },
+    "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:region": {
+      "id": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:region",
+      "kind": "company",
+      "doc": "Профиль компании СтройСнаб «Белодама» — Account-Service",
+      "text": "Регион регистрации: Калининградская область, г. Калининград.",
+      "page": null,
+      "line_start": null,
+      "line_end": null,
+      "char_start": null,
+      "char_end": null,
+      "url": null,
+      "published_at": null
+    },
+    "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:revenue": {
+      "id": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:revenue",
+      "kind": "company",
+      "doc": "Профиль компании СтройСнаб «Белодама» — Account-Service",
+      "text": "Выручка компании за 2025 год: 7 млн ₽.",
+      "page": null,
+      "line_start": null,
+      "line_end": null,
+      "char_start": null,
+      "char_end": null,
+      "url": null,
+      "published_at": null
+    },
+    "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:is_large": {
+      "id": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:is_large",
+      "kind": "company",
+      "doc": "Профиль компании СтройСнаб «Белодама» — Account-Service",
+      "text": "Крупный бизнес (выручка группы > 15 млрд ₽): нет.",
+      "page": null,
+      "line_start": null,
+      "line_end": null,
+      "char_start": null,
+      "char_end": null,
+      "url": null,
+      "published_at": null
+    },
+    "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:client_type": {
+      "id": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:client_type",
+      "kind": "company",
+      "doc": "Профиль компании СтройСнаб «Белодама» — Account-Service",
+      "text": "Статус клиента банка: CLOSE_CLIENT.",
+      "page": null,
+      "line_start": null,
+      "line_end": null,
+      "char_start": null,
+      "char_end": null,
+      "url": null,
+      "published_at": null
+    },
+    "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:workers": {
+      "id": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:workers",
+      "kind": "company",
+      "doc": "Профиль компании СтройСнаб «Белодама» — Account-Service",
+      "text": "Численность сотрудников (ФНС): Менее 15.",
+      "page": null,
+      "line_start": null,
+      "line_end": null,
+      "char_start": null,
+      "char_end": null,
+      "url": null,
+      "published_at": null
+    },
+    "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:age": {
+      "id": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:age",
+      "kind": "company",
+      "doc": "Профиль компании СтройСнаб «Белодама» — Account-Service",
+      "text": "Возраст компании, лет: 8-15.",
+      "page": null,
+      "line_start": null,
+      "line_end": null,
+      "char_start": null,
+      "char_end": null,
+      "url": null,
+      "published_at": null
+    },
+    "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:stage": {
+      "id": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:stage",
+      "kind": "company",
+      "doc": "Профиль компании СтройСнаб «Белодама» — Account-Service",
+      "text": "Стадия развития: Оптимизация.",
+      "page": null,
+      "line_start": null,
+      "line_end": null,
+      "char_start": null,
+      "char_end": null,
+      "url": null,
+      "published_at": null
+    },
+    "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:ownership": {
+      "id": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:ownership",
+      "kind": "company",
+      "doc": "Профиль компании СтройСнаб «Белодама» — Account-Service",
+      "text": "Форма собственности: ЧАСТНАЯ СОБСТВЕННОСТЬ.",
+      "page": null,
+      "line_start": null,
+      "line_end": null,
+      "char_start": null,
+      "char_end": null,
+      "url": null,
+      "published_at": null
+    },
+    "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:negative_mark": {
+      "id": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:negative_mark",
+      "kind": "company",
+      "doc": "Профиль компании СтройСнаб «Белодама» — Account-Service",
+      "text": "Негативная отметка: нет.",
+      "page": null,
+      "line_start": null,
+      "line_end": null,
+      "char_start": null,
+      "char_end": null,
+      "url": null,
+      "published_at": null
+    },
+    "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:has_rko": {
+      "id": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:has_rko",
+      "kind": "company",
+      "doc": "Профиль компании СтройСнаб «Белодама» — Account-Service",
+      "text": "Есть РКО в Альфа-Банке: нет.",
+      "page": null,
+      "line_start": null,
+      "line_end": null,
+      "char_start": null,
+      "char_end": null,
+      "url": null,
+      "published_at": null
+    },
+    "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:has_guarantee": {
+      "id": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:has_guarantee",
+      "kind": "company",
+      "doc": "Профиль компании СтройСнаб «Белодама» — Account-Service",
+      "text": "Есть банковские гарантии: нет.",
+      "page": null,
+      "line_start": null,
+      "line_end": null,
+      "char_start": null,
+      "char_end": null,
+      "url": null,
+      "published_at": null
+    },
+    "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:has_credit": {
+      "id": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:has_credit",
+      "kind": "company",
+      "doc": "Профиль компании СтройСнаб «Белодама» — Account-Service",
+      "text": "Есть кредит: нет.",
+      "page": null,
+      "line_start": null,
+      "line_end": null,
+      "char_start": null,
+      "char_end": null,
+      "url": null,
+      "published_at": null
+    },
+    "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:has_leasing": {
+      "id": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:has_leasing",
+      "kind": "company",
+      "doc": "Профиль компании СтройСнаб «Белодама» — Account-Service",
+      "text": "Есть лизинг: нет.",
+      "page": null,
+      "line_start": null,
+      "line_end": null,
+      "char_start": null,
+      "char_end": null,
+      "url": null,
+      "published_at": null
+    },
+    "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:has_deposit": {
+      "id": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:has_deposit",
+      "kind": "company",
+      "doc": "Профиль компании СтройСнаб «Белодама» — Account-Service",
+      "text": "Есть депозит: нет.",
+      "page": null,
+      "line_start": null,
+      "line_end": null,
+      "char_start": null,
+      "char_end": null,
+      "url": null,
+      "published_at": null
+    },
+    "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:has_payroll": {
+      "id": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:has_payroll",
+      "kind": "company",
+      "doc": "Профиль компании СтройСнаб «Белодама» — Account-Service",
+      "text": "Есть зарплатный проект: нет.",
+      "page": null,
+      "line_start": null,
+      "line_end": null,
+      "char_start": null,
+      "char_end": null,
+      "url": null,
+      "published_at": null
+    },
+    "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:has_factoring": {
+      "id": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:has_factoring",
+      "kind": "company",
+      "doc": "Профиль компании СтройСнаб «Белодама» — Account-Service",
+      "text": "Есть факторинг: нет.",
+      "page": null,
+      "line_start": null,
+      "line_end": null,
+      "char_start": null,
+      "char_end": null,
+      "url": null,
+      "published_at": null
+    },
+    "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:has_foreign_trade": {
+      "id": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:has_foreign_trade",
+      "kind": "company",
+      "doc": "Профиль компании СтройСнаб «Белодама» — Account-Service",
+      "text": "Ведёт внешнеэкономическую деятельность (ФТС): нет.",
+      "page": null,
+      "line_start": null,
+      "line_end": null,
+      "char_start": null,
+      "char_end": null,
+      "url": null,
+      "published_at": null
+    },
+    "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:buyers": {
+      "id": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:buyers",
+      "kind": "company",
+      "doc": "Профиль компании СтройСнаб «Белодама» — Account-Service",
+      "text": "Поступления от контрагентов с 1 января: 0 ₽ от 0 плательщиков; доля крупнейшего — None; отрасль известна для доли 0 суммы; разделы ОКВЭД плательщиков: {}.",
+      "page": null,
+      "line_start": null,
+      "line_end": null,
+      "char_start": null,
+      "char_end": null,
+      "url": null,
+      "published_at": null
+    },
+    "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:suppliers": {
+      "id": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:suppliers",
+      "kind": "company",
+      "doc": "Профиль компании СтройСнаб «Белодама» — Account-Service",
+      "text": "Платежи контрагентам с 1 января: 45 млн ₽ 1 получателям; доля крупнейшего — 1.0; отрасль известна для доли 0.0 суммы; разделы ОКВЭД получателей: {}.",
+      "page": null,
+      "line_start": null,
+      "line_end": null,
+      "char_start": null,
+      "char_end": null,
+      "url": null,
+      "published_at": null
+    },
+    "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:buyer_concentration": {
+      "id": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:buyer_concentration",
+      "kind": "company",
+      "doc": "Профиль компании СтройСнаб «Белодама» — Account-Service",
+      "text": "Выручка зависит от одного покупателя (доля крупнейшего ≥ 40%): нет.",
+      "page": null,
+      "line_start": null,
+      "line_end": null,
+      "char_start": null,
+      "char_end": null,
+      "url": null,
+      "published_at": null
+    },
+    "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:supplier_concentration": {
+      "id": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:supplier_concentration",
+      "kind": "company",
+      "doc": "Профиль компании СтройСнаб «Белодама» — Account-Service",
+      "text": "Закупки зависят от одного поставщика (доля крупнейшего ≥ 40%): да.",
+      "page": null,
+      "line_start": null,
+      "line_end": null,
+      "char_start": null,
+      "char_end": null,
+      "url": null,
+      "published_at": null
+    },
+    "user:6d316e96-f31f-57b6-a029-fe1c730ac2ec:tax_regime": {
+      "id": "user:6d316e96-f31f-57b6-a029-fe1c730ac2ec:tax_regime",
+      "kind": "user",
+      "doc": "Профиль компании СтройСнаб «Белодама» — со слов пользователя",
+      "text": "Налоговый режим: УСН (со слов пользователя, 22.10.2026).",
+      "page": null,
+      "line_start": null,
+      "line_end": null,
+      "char_start": null,
+      "char_end": null,
+      "url": null,
+      "published_at": null
+    },
+    "user:6d316e96-f31f-57b6-a029-fe1c730ac2ec:user_notes": {
+      "id": "user:6d316e96-f31f-57b6-a029-fe1c730ac2ec:user_notes",
+      "kind": "user",
+      "doc": "Профиль компании СтройСнаб «Белодама» — со слов пользователя",
+      "text": "Со слов пользователя: Основной покупатель — федеральные торговые сети. (со слов пользователя, 22.10.2026).",
+      "page": null,
+      "line_start": null,
+      "line_end": null,
+      "char_start": null,
+      "char_end": null,
+      "url": null,
+      "published_at": null
+    },
+    "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:avg_supplier_payment": {
+      "id": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:avg_supplier_payment",
+      "kind": "company",
+      "doc": "Профиль компании СтройСнаб «Белодама» — Account-Service",
+      "text": "Средний платёж поставщику: 45 млн ₽.",
+      "page": null,
+      "line_start": null,
+      "line_end": null,
+      "char_start": null,
+      "char_end": null,
+      "url": null,
+      "published_at": null
+    }
+  },
+  "raw": {
+    "org_type": "КОММ_ОРГ",
+    "okfs_name": "ЧАСТНАЯ СОБСТВЕННОСТЬ",
+    "company_age_years_gradation": "8-15",
+    "eco_mark_label": "Оптимизация",
+    "mainokved_code": "46.73.6",
+    "mainokved_name": "Торговля оптовая прочими строительными материалами и изделиями",
+    "negativemark": false,
+    "amount_workers_fns_gradation": "Менее 15",
+    "amount_workers_spark_gradation": null,
+    "cl_type": "CLOSE_CLIENT",
+    "cl_product_rko_mark": false,
+    "cl_product_gar_mark": false,
+    "cl_product_loa_mark": false,
+    "cl_product_lea_mark": false,
+    "cl_product_dep_mark": false,
+    "cl_product_zpp_mark": false,
+    "fts_flag": false,
+    "fts_country_name": null,
+    "factoring_mark": false,
+    "revenue_company": 7013488.0,
+    "group_id": "group_23497_sb",
+    "city": "г. Калининград",
+    "region": "Калининградская область",
+    "global_sector": "Оптовая и розничная торговля; ремонт автотранспортных средств",
+    "sales_model": null,
+    "primary_sales_channel": null,
+    "tax_regime": null,
+    "key_vulnerability": null,
+    "seasonality": null,
+    "ceo_goal": null,
+    "external_id": "U_218989",
+    "name": "СтройСнаб «Белодама»",
+    "fts_countries": [],
+    "group_revenue": null,
+    "group_size": null,
+    "buyers": {
+      "total_rub": 0,
+      "count": 0,
+      "top1_share": null,
+      "known_share": 0,
+      "sections": {}
+    },
+    "suppliers": {
+      "total_rub": 45006000.0,
+      "count": 1,
+      "top1_share": 1.0,
+      "known_share": 0.0,
+      "sections": {}
+    }
+  },
+  "overrides": [
+    {
+      "name": "tax_regime",
+      "value": "УСН",
+      "note": "уточнено пользователем: у нас упрощёнка (УСН)",
+      "by": "85fa0263-d12d-57fa-a431-b3eb278f7fe3:6d316e96-f31f-57b6-a029-fe1c730ac2ec",
+      "version": 1,
+      "ts": "2026-10-22T19:37:37.018593+00:00"
+    },
+    {
+      "name": "buyer_concentration",
+      "value": true,
+      "note": "уточнено пользователем: основной покупатель — федеральные торговые сети (обычно подразумевает высокую долю выручки от них, что противоречит текущему False)",
+      "by": "85fa0263-d12d-57fa-a431-b3eb278f7fe3:6d316e96-f31f-57b6-a029-fe1c730ac2ec",
+      "version": 2,
+      "ts": "2026-10-22T19:37:37.028724+00:00"
+    },
+    {
+      "name": "user_notes",
+      "value": "Основной покупатель — федеральные торговые сети.",
+      "by": "85fa0263-d12d-57fa-a431-b3eb278f7fe3:6d316e96-f31f-57b6-a029-fe1c730ac2ec",
+      "version": 3,
+      "ts": "2026-10-22T19:37:37.042005+00:00"
+    },
+    {
+      "name": "_revert",
+      "reverts": 2,
+      "by": "85fa0263-d12d-57fa-a431-b3eb278f7fe3:6d316e96-f31f-57b6-a029-fe1c730ac2ec",
+      "version": 4,
+      "ts": "2026-10-22T19:41:04.961552+00:00"
+    }
+  ]
+}

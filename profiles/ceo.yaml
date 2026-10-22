@@ -2,6 +2,7 @@ profile_id: preset:CEO
 version: 1
 role: CEO
 title: Генеральный директор
+aliases: [генеральный директор]
 channel_weights: {}
 focus_topics: []
 muted_templates: []

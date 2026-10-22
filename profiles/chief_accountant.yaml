@@ -2,6 +2,7 @@ profile_id: preset:CHIEF_ACCOUNTANT
 version: 1
 role: CHIEF_ACCOUNTANT
 title: Главный бухгалтер
+aliases: [главный бухгалтер]
 channel_weights:
   regulation: 1.8
   key_rate: 0.8

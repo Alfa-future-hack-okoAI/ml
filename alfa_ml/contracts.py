@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -15,7 +15,7 @@ SCHEMA_VERSION = "0.1"
 
 ImpactStatus = Literal["high_risk", "opportunity", "unaccounted"]  # как в front-api.md
 ClaimKind = Literal["fact", "bank", "ai", "hypothesis"]  # вебинар, вопрос 44
-SourceKind = Literal["news", "alfa", "company", "template", "profile", "calc"]
+SourceKind = Literal["news", "alfa", "company", "user", "template", "profile", "calc"]
 
 
 # ── вход: событие News-Collector-Service (README ветки dev) ──────────────────
@@ -45,7 +45,7 @@ class NewsCollected(BaseModel):
 class Sentence(BaseModel):
     """Минимальная единица цитирования.
 
-    id: news:<news_id>:s<N> | alfa:<doc>:p<page>:s<N> | company:<uid>:<field> |
+    id: news:<news_id>:s<N> | alfa:<doc>:p<page>:s<N> | company:<uid>:<feature> | user:<uid>:<feature> |
         template:<id>@v<ver>:rule:<N> | profile:<id>@v<ver>:<field> | calc:<name>
     """
     id: str
@@ -126,6 +126,30 @@ class Channel(BaseModel):
     level: Literal["low", "medium", "high"]
     because: str
     source_ids: list[str] = []
+    when: str = ""                 # условие правила шаблона, как написано в YAML
+    inputs: dict[str, Any] = {}    # значения, на которых условие сработало: {"c.has_credit": true, "t.direction": "hold"}
+
+
+class FeatureValue(BaseModel):
+    """Строка «таблицы метрик» компании: что за признак, какое значение, откуда и по какой формуле."""
+    name: str
+    title: str
+    value: Any
+    origin: Literal["data", "account", "user"]   # CSV организаторов / Account-Service / правка пользователя
+    source_id: str
+    formula: str = ""
+    from_fields: list[str] = []
+    note: str | None = None
+    author: str = "team"          # кто добавил признак в реестр: команда или user:<профиль>
+
+
+class EventValue(BaseModel):
+    """Значение таблицы шаблона, извлечённое из новости, — с цитатой."""
+    template_id: str
+    name: str
+    value: Any
+    quote: str | None = None
+    source_ids: list[str] = []
 
 
 class TraceStep(BaseModel):
@@ -139,8 +163,11 @@ class TraceStep(BaseModel):
 class Card(BaseModel):
     schema_version: str = SCHEMA_VERSION
     card_id: str
+    version: int = 1               # перестройка по просьбе пользователя — новая версия, старые в истории
     event_id: str
     company_id: str
+    context_version: str | None = None   # версия бизнес-контекста компании, на котором построена карточка
+    instruction: str | None = None       # уточнение пользователя, если карточка перестроена из чата
     status: ImpactStatus
     level: Literal["low", "medium", "high"]
     score: float
@@ -153,6 +180,8 @@ class Card(BaseModel):
     channels: list[Channel]
     factors: list[Factor]
     sources: dict[str, Sentence]    # всё, на что ссылаются claims
+    company_features: list[FeatureValue] = []   # все данные компании, которые видела модель и правила
+    event_table: list[EventValue] = []          # все значения, извлечённые из новости
     disclaimer: str
     trace: list[TraceStep]
     created_at: datetime
@@ -164,6 +193,7 @@ class Profile(BaseModel):
     version: int = 1
     role: str
     title: str
+    aliases: list[str] = []                  # как роль называют другие сервисы: «финансовый директор»
     channel_weights: dict[str, float] = {}   # template_id → множитель
     focus_topics: list[str] = []
     muted_templates: list[str] = []
@@ -180,3 +210,23 @@ class ProfileView(BaseModel):
     rank: float
     card: Card
     blocks: list[str]
+
+
+# ── запрос карточек по компании: событие Account-Service ────────────────────
+class Selection(BaseModel):
+    lookback_hours: int = 168
+    max_news: int = 5
+
+
+class AiPreparationRequested(BaseModel):
+    event_id: str
+    event_type: str = "company.ai-preparation.requested"
+    version: int = 1
+    occurred_at: datetime | None = None
+    request_id: str
+    company_id: str
+    requested_by: str
+    role: str
+    context_version: str | None = None
+    selection: Selection = Selection()
+    context: dict                            # company / payments / top_counterparties — как присылает Account-Service

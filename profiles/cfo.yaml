@@ -2,6 +2,7 @@ profile_id: preset:CFO
 version: 1
 role: CFO
 title: Финансовый директор
+aliases: [финансовый директор]
 channel_weights:
   key_rate: 1.5
   fx_trade: 1.3

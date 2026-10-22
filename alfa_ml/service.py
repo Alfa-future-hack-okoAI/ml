@@ -1,38 +1,84 @@
-"""Сервисный слой: обработка события из очереди, лента профиля, ответы в форме front-api.md, чат."""
+"""Сервисный слой: новость из очереди, карточки по запросу Account-Service, лента профиля в форме front-api.md,
+чат и изменение конфигурации через закрытый список операций (профиль, данные компании, карточка, шаблоны, признаки)."""
 import logging
+import os
 from datetime import datetime, timezone
 
-from alfa_ml import config, data, llm, sources, store
+import yaml
+
+from alfa_ml import config, data, features, llm, sources, store
 from alfa_ml import pipeline as pl
 from alfa_ml import templates as tpl
-from alfa_ml.contracts import Card, CollectedNews, Profile, ProfileView
+from alfa_ml.contracts import AiPreparationRequested, Card, CollectedNews, Profile, ProfileView
 
 log = logging.getLogger("alfa_ml")
 LEVELS = {"low": 1, "medium": 2, "high": 3}
-BUDGET_RUB = float(__import__("os").environ.get("LLM_BUDGET_RUB_PER_DAY", "300"))
+BUDGET_RUB = float(os.environ.get("LLM_BUDGET_RUB_PER_DAY", "300"))
+
+
+def _budget_left() -> bool:
+    if llm.spent_today() > BUDGET_RUB:
+        log.warning("дневной бюджет LLM %.0f ₽ исчерпан — карточки не строятся", BUDGET_RUB)
+        return False
+    return True
 
 
 # ── обработка новости: из очереди или ручной загрузки ───────────────────────
 def handle_news(news: CollectedNews, event_id: str, companies: list[str] | None = None) -> dict:
-    """Разбор → сохранение → сопоставление со всеми компаниями → карточки для топ-N. Возвращает сводку для лога."""
+    """Разбор → сохранение. Карточки — только если переданы компании или включён AUTO_CARDS (иначе — по запросу)."""
     a = pl.process_article(news, event_id=news.id)
     store.save_article(a)
-    if a.importance < pl.TRIAGE_MIN or not a.templates:
-        return {"news_id": a.news_id, "importance": a.importance, "cards": []}
-    pool = companies or data.demo_companies()
+    res = {"news_id": a.news_id, "importance": a.importance, "templates": [h.template_id for h in a.templates], "cards": []}
+    pool = companies or (data.demo_companies() if config.AUTO_CARDS else [])
+    if a.importance < pl.TRIAGE_MIN or not a.templates or not pool:
+        return res
     matches = sorted((pl.match(a, uid) for uid in pool), key=lambda m: -m.score)
-    built = []
     for m in matches[:config.CARDS_PER_EVENT]:
-        if m.score < config.MIN_MATCH_SCORE:
-            break
-        if llm.spent_today() > BUDGET_RUB:
-            log.warning("дневной бюджет LLM %.0f ₽ исчерпан — карточки не строятся", BUDGET_RUB)
+        if m.score < config.MIN_MATCH_SCORE or not _budget_left():
             break
         card = pl.build_card(a, m.company_id)
         store.save_card(card, a.published_at)
-        built.append(card.card_id)
-    return {"news_id": a.news_id, "importance": a.importance, "templates": [h.template_id for h in a.templates],
-            "top_matches": [(m.company_id, m.score) for m in matches[:5]], "cards": built}
+        res["cards"].append(card.card_id)
+    res["top_matches"] = [(m.company_id, m.score) for m in matches[:5]]
+    return res
+
+
+# ── карточки по запросу: человек открыл компанию → до max_news карточек под его роль ──
+def prepare(ev: AiPreparationRequested) -> dict:
+    co = ev.context.get("company") or {}
+    uid = ev.company_id
+    store.save_company(uid, co.get("external_id"), ev.context_version, data.raw_from_event(ev.context))
+    p = store.profile(f"{ev.requested_by}:{uid}", ev.role)
+    company, ctx_version = data.context(uid)[0], data.context_version(uid)
+    arts = store.articles(ev.selection.lookback_hours, pl.TRIAGE_MIN)
+    matches = sorted(((pl.match(a, uid, company), a) for a in arts if a.templates), key=lambda x: -x[0].score)
+    picked, skipped, reason = [], [], None
+    for m, a in matches:
+        if len(picked) >= ev.selection.max_news:
+            break
+        if m.score < config.MIN_MATCH_SCORE:
+            skipped.append({"event_id": a.event_id, "score": m.score, "reason": "слабая связь с компанией"})
+            continue
+        old = store.card(f"card_{a.event_id}_{uid}")
+        if old and old.context_version == ctx_version:     # тот же контекст и те же правки — карточку не пересобираем
+            picked.append(old)
+            continue
+        if not _budget_left():
+            reason = "дневной бюджет LLM исчерпан"
+            break
+        card = pl.build_card(a, uid, instruction=old.instruction if old else None, prev=old)   # уточнение пользователя не теряем
+        store.save_card(card, a.published_at)
+        picked.append(card)
+    if not matches:
+        reason = reason or f"за {ev.selection.lookback_hours} ч нет разобранных новостей по шаблонам"
+    elif not picked:
+        reason = reason or "ни одна новость не связана с компанией достаточно сильно"
+    views = sorted((v for c in picked if (v := view(c, p))), key=lambda v: -v.rank)
+    return {"event_type": "company.ai-preparation.completed", "version": 1, "request_id": ev.request_id,
+            "company_id": uid, "requested_by": ev.requested_by, "role": ev.role,
+            "profile": {"id": p.profile_id, "version": p.version, "preset": p.role},
+            "context_version": ev.context_version, "completed_at": datetime.now(timezone.utc).isoformat(),
+            "cards": [highlight(v, p) for v in views], "skipped": skipped[:20], "reason": reason}
 
 
 # ── лента профиля: одна карточка события × компании, подача — по профилю ────
@@ -70,8 +116,26 @@ def _src_out(card: Card, ids: list[str]) -> list[dict]:
     return out
 
 
-def highlight(v: ProfileView) -> dict:
-    """Карточка в форме highlights[] из front-api.md (+ полная карточка в поле card)."""
+def data_used(c: Card, p: Profile | None = None) -> dict:
+    """Все данные, по которым сделаны выводы карточки, — в виде таблиц для показа пользователю."""
+    used = {i for i in c.sources}
+    return {
+        "companyFeatures": [{"name": r.name, "title": r.title, "value": r.value, "origin": r.origin, "sourceId": r.source_id,
+                             "formula": r.formula, "fromFields": r.from_fields, "note": r.note, "author": r.author,
+                             "usedInCard": r.source_id in used} for r in c.company_features],
+        "eventTable": [v.model_dump() for v in c.event_table],
+        "rules": [{"template": ch.template_id, "channel": ch.channel, "status": ch.status, "level": ch.level,
+                   "because": ch.because, "when": ch.when, "inputs": ch.inputs} for ch in c.channels],
+        "matchFactors": [{"why": f.why, "weight": f.weight, "sourceIds": f.source_ids} for f in c.factors],
+        "templates": sorted({f"{ch.template_id}" for ch in c.channels} | {v.template_id for v in c.event_table}),
+        "profile": ({"id": p.profile_id, "version": p.version, "weights": p.channel_weights, "focus": p.focus_topics,
+                     "muted": p.muted_templates, "minLevel": p.min_level} if p else None),
+        "contextVersion": c.context_version, "cardVersion": c.version, "instruction": c.instruction,
+    }
+
+
+def highlight(v: ProfileView, p: Profile | None = None) -> dict:
+    """Карточка в форме highlights[] из front-api.md (+ полная карточка в поле card и все входные данные в dataUsed)."""
     c = v.card
     j = lambda claims: " ".join(x.text for x in claims)
     bank_docs = sorted({f"{c.sources[i].doc} ({c.sources[i].published_at:%d.%m.%Y})" if c.sources[i].published_at else c.sources[i].doc
@@ -79,7 +143,8 @@ def highlight(v: ProfileView) -> dict:
     all_ids = sorted({i for blk in (c.what_happened, c.why_important, c.consequences, c.actions, c.bank_view, c.hypotheses)
                       for x in blk for i in x.source_ids})
     return {
-        "id": c.card_id, "relatedFeedItemId": c.event_id, "status": c.status, "level": c.level, "rank": v.rank,
+        "id": c.card_id, "version": c.version, "relatedFeedItemId": c.event_id, "status": c.status, "level": c.level,
+        "rank": v.rank,
         "publishedAt": next((s.published_at.isoformat() for s in c.sources.values() if s.kind == "news" and s.published_at), None),
         "whatHappened": c.what_happened[0].text if c.what_happened else "",
         "summary": c.consequences[0].text if c.consequences else "",
@@ -92,6 +157,7 @@ def highlight(v: ProfileView) -> dict:
             "hypotheses": [x.text for x in c.hypotheses],
             "reasoningBasis": {"companyFeatures": [f.why for f in c.factors], "sourceCitations": _src_out(c, all_ids)},
         },
+        "dataUsed": data_used(c, p or (store.profile(v.profile_id) if v.profile_id else None)),
         "blocksOrder": v.blocks, "disclaimer": c.disclaimer, "card": c.model_dump(mode="json"),
     }
 
@@ -99,16 +165,17 @@ def highlight(v: ProfileView) -> dict:
 def summary(company_id: str, p: Profile, period: str = "24h") -> dict:
     hours = PERIOD_HOURS.get(period, 24)
     vs = feed_views(company_id, p, hours)
-    f, _ = data.context(company_id)
+    f = data.context(company_id)[0]
     return {
         "calculatedAt": datetime.now(timezone.utc).isoformat(),
         "profile": {"id": p.profile_id, "version": p.version, "role": p.role},
-        "company": {"id": company_id, "okved": f"{f['okved_code']} {f['okved_name']}",
-                    "tags": [data.SECTION_NAMES.get(f["okved_section"], ""), f["region"]] + (["ВЭД: " + ", ".join(f["fts_countries"])] if f["fts_countries"] else [])},
+        "company": {"id": company_id, "name": f.get("company_name"), "okved": f"{f.get('okved_code')} {f.get('okved_name') or ''}".strip(),
+                    "tags": [data.SECTION_NAMES.get(f.get("okved_section"), ""), f.get("region") or ""]
+                            + (["ВЭД: " + ", ".join(f["fts_countries"])] if f.get("fts_countries") else [])},
         "counters": {"highRisks": sum(v.card.status == "high_risk" for v in vs),
                      "opportunities": sum(v.card.status == "opportunity" for v in vs),
                      "totalEvents": len(store.articles(hours, 1))},
-        "highlights": [highlight(v) for v in vs[:10]],
+        "highlights": [highlight(v, p) for v in vs[:10]],
     }
 
 
@@ -125,7 +192,16 @@ def feed(company_id: str, p: Profile, period: str = "24h") -> list[dict]:
     return sorted(out, key=lambda x: (x["rank"], x["publishedAt"] or ""), reverse=True)
 
 
-# ── чат: роутер → вопрос с цитатами / изменение профиля операциями из закрытого списка ──
+def company_view(company_id: str) -> dict:
+    """Таблица признаков компании: значение, формула, исходные поля, происхождение, история правок пользователя."""
+    _, src, rows = data.context(company_id)
+    r = data.raw(company_id)
+    return {"company_id": company_id, "origin": r.get("_origin"), "context_version": r.get("_context_version"),
+            "features": [x.model_dump() for x in rows], "sources": src,
+            "raw": {k: v for k, v in r.items() if not k.startswith("_")}, "overrides": store.override_history(company_id)}
+
+
+# ── операции изменения: профиль показа (закрытый список) ────────────────────
 def apply_ops(p: Profile, ops: list[dict]) -> tuple[Profile, list[str]]:
     known = tpl.load_all()
     q = p.model_copy(deep=True)
@@ -153,15 +229,101 @@ def apply_ops(p: Profile, ops: list[dict]) -> tuple[Profile, list[str]]:
     return q, done
 
 
+# ── операции изменения: данные компании (правки пользователя слоем поверх исходных) ──
+def apply_company_ops(company_id: str, ops: list[dict], by: str) -> list[str]:
+    rows = {r.name: r for r in data.context(company_id)[2]}
+    editable = {f.name for f in features.load_all() if f.editable}
+    done = []
+    for op in ops:
+        kind, name = op.get("op"), op.get("field")
+        if kind == "set_company_field" and name in editable and "value" in op:
+            o = store.add_override(company_id, {"name": name, "value": op["value"], "note": op.get("note"), "by": by})
+            old = rows[name].value if name in rows else None
+            done.append(f"«{rows[name].title if name in rows else name}»: {old!r} → {op['value']!r} (правка v{o['version']})")
+        elif kind == "add_company_note" and op.get("text"):
+            o = store.add_override(company_id, {"name": "user_notes", "value": str(op["text"]), "by": by})
+            done.append(f"добавлено уточнение о компании (правка v{o['version']}): {op['text']}")
+        elif kind == "revert" and isinstance(op.get("version"), int):
+            store.add_override(company_id, {"name": "_revert", "reverts": op["version"], "by": by})
+            done.append(f"отменена правка v{op['version']}")
+    return done
+
+
+# ── операции изменения: перестроить карточку с уточнением ───────────────────
+def rebuild_card(card_id: str, instruction: str | None) -> Card:
+    old = store.card(card_id)
+    if not old:
+        raise KeyError(card_id)
+    a = store.article(old.event_id)
+    card = pl.build_card(a, old.company_id, instruction=instruction, prev=old)
+    store.save_card(card, a.published_at)
+    return card
+
+
+# ── операции изменения: новый шаблон или признак — черновик → проверка → подтверждение ──
+def make_draft(kind: str, request: str, company_id: str, profile_id: str) -> dict:
+    """LLM пишет YAML по просьбе, код проверяет; при ошибке — одна попытка исправить. Применяется только после подтверждения."""
+    example = (config.TEMPLATES_DIR / "key_rate.yaml").read_text(encoding="utf-8")
+    feats = features.load_all()
+    error, text = None, ""
+    for _ in (1, 2):
+        if kind == "template":
+            out, _m = pl.ask("draft_template", request=request, example=example, features=feats, error=error, previous=text)
+        else:
+            out, _m = pl.ask("draft_feature", request=request, features=feats, raw_fields=sorted(data.RAW_FIELDS),
+                             error=error, previous=text)
+        # признак модель отдаёт объектом (YAML-строкой она ломала отступы), шаблон — YAML-строкой; храним YAML
+        text = yaml.safe_dump(out["feature"], allow_unicode=True, sort_keys=False) if isinstance(out.get("feature"), dict)             else out.get("yaml", "")
+        try:
+            obj = tpl.validate(text) if kind == "template" else features.validate(text, data.RAW_FIELDS)
+            error = None
+            break
+        except Exception as e:
+            error = str(e)
+    did = pl.new_id()
+    d = {"profile_id": profile_id, "company_id": company_id, "request": request, "yaml": text, "error": error,
+         "explanation": out.get("explanation", "")}
+    store.save_draft(did, kind, "invalid" if error else "pending", d)
+    if not error and kind == "template":
+        d["preview"] = obj.model_dump()
+    return {**d, "draft_id": did, "kind": kind, "status": "invalid" if error else "pending"}
+
+
+def apply_draft(draft_id: str) -> dict:
+    d = store.draft(draft_id)
+    if not d or d["status"] != "pending":
+        raise ValueError("черновик не найден или уже применён")
+    author, scope = f"user:{d['profile_id']}", [d["company_id"]]
+    if d["kind"] == "template":
+        t = tpl.save(d["yaml"], author=author, scope=scope)
+        res = {"applied": "template", "id": t.id, "version": t.version, "scope": scope,
+               "note": "шаблон применяется к новостям, разобранным после сохранения"}
+    else:
+        ft = features.validate(d["yaml"], data.RAW_FIELDS).model_copy(update={"author": author, "scope": scope})
+        ft = features.save(ft)
+        res = {"applied": "feature", "name": ft.name, "version": ft.version, "scope": scope}
+    store.save_draft(draft_id, d["kind"], "applied", {k: v for k, v in d.items() if k not in ("status", "kind", "draft_id")})
+    return res
+
+
+# ── чат: роутер → вопрос с цитатами / изменение через операции из закрытого списка ──
 def chat(company_id: str, p: Profile, message: str, card_id: str | None = None) -> dict:
     trace = []
-    route, _ = pl.ask("chat_router", message=message)
+    pending = store.pending_draft(p.profile_id)
+    route, _ = pl.ask("chat_router", message=message, pending=bool(pending))
     cls = route.get("class", "question")
     trace.append({"step": "route", "class": cls})
     if cls == "injection":
-        return {"content": "Я могу отвечать только на вопросы по вашей ленте инсайтов и менять настройки показа.", "trace": trace}
+        return {"content": "Я могу отвечать только на вопросы по вашей ленте инсайтов и менять настройки через разрешённые операции.",
+                "trace": trace}
     if cls == "smalltalk":
-        return {"content": "Здравствуйте! Спросите о событии из ленты или попросите изменить, что показывать.", "trace": trace}
+        return {"content": "Здравствуйте! Спросите о событии из ленты, уточните данные о компании или попросите изменить, что показывать.",
+                "trace": trace}
+    if cls == "confirm" and pending:
+        res = apply_draft(pending["draft_id"])
+        trace.append({"step": "apply_draft", "draft_id": pending["draft_id"], **res})
+        what = f"шаблон «{res['id']}» v{res['version']}" if res["applied"] == "template" else f"признак «{res['name']}» v{res['version']}"
+        return {"content": f"Готово: {what} сохранён для вашей компании. {res.get('note', '')}".strip(), "applied": res, "trace": trace}
     if cls == "preference":
         out, _ = pl.ask("chat_preference", message=message, templates=list(tpl.load_all().values()))
         q, done = apply_ops(p, out.get("ops", []) or [])
@@ -169,7 +331,44 @@ def chat(company_id: str, p: Profile, message: str, card_id: str | None = None) 
         text = ("Готово: " + "; ".join(done) + f". Версия профиля {q.version}.") if done else \
                f"Не получилось перевести просьбу в настройку: {out.get('reason', '')}"
         return {"content": text, "profile": q.model_dump(), "trace": trace}
-    # вопрос: источники — карточка (если открыта) + профиль компании + поиск по аналитике банка
+    if cls == "change":
+        rows = data.context(company_id)[2]
+        out, _ = pl.ask("chat_change", message=message, features=[r for r in rows if r.name in
+                        {f.name for f in features.load_all() if f.editable}], has_card=bool(card_id))
+        ops = out.get("ops", []) or []
+        trace.append({"step": "change_ops", "ops": ops})
+        parts, extra = [], {}
+        company_ops = [o for o in ops if o.get("op") in ("set_company_field", "add_company_note", "revert")]
+        if company_ops:
+            done = apply_company_ops(company_id, company_ops, by=p.profile_id)
+            parts += done
+            trace.append({"step": "company_ops", "applied": done})
+        for o in ops:
+            if o.get("op") == "rebuild_card":
+                if not card_id:
+                    parts.append("чтобы перестроить карточку, откройте её и повторите просьбу")
+                    continue
+                c = rebuild_card(card_id, o.get("instruction") or message)
+                parts.append(f"карточка перестроена, версия {c.version}")
+                extra["card"] = highlight(view(c, p) or ProfileView(profile_id=p.profile_id, profile_version=p.version,
+                                                                     rank=0, card=c, blocks=p.block_order), p)
+                trace.append({"step": "rebuild_card", "card_id": card_id, "version": c.version})
+            elif o.get("op") in ("add_template", "add_feature"):
+                kind = o["op"].split("_")[1]
+                d = make_draft(kind, o.get("request") or message, company_id, p.profile_id)
+                extra["draft"] = d
+                trace.append({"step": f"draft_{kind}", "draft_id": d["draft_id"], "status": d["status"], "error": d["error"]})
+                parts.append(f"черновик {('шаблона' if kind == 'template' else 'признака')} готов — проверьте и ответьте «применить»"
+                             if d["status"] == "pending" else f"черновик не прошёл проверку: {d['error']}")
+        if company_ops and card_id and not any(o.get("op") == "rebuild_card" for o in ops):
+            parts.append("данные компании обновлены; чтобы карточка их учла, попросите перестроить её")
+        text = ("Готово: " + "; ".join(parts) + ".") if parts else f"Не получилось перевести просьбу в изменение: {out.get('reason', '')}"
+        return {"content": text, **extra, "company": company_view(company_id)["features"] if company_ops else None, "trace": trace}
+    return answer(company_id, message, card_id, trace)
+
+
+def answer(company_id: str, message: str, card_id: str | None, trace: list) -> dict:
+    """Вопрос: источники — карточка (если открыта) + профиль компании + поиск по аналитике банка."""
     srcs = {}
     if card_id and (c := store.card(card_id)):
         srcs.update(c.sources)
@@ -195,5 +394,5 @@ def chat(company_id: str, p: Profile, message: str, card_id: str | None = None) 
                   "unverified_quotes": sum(1 for d in claims if d.get("verified") is False)})
     return {"content": text, "claims": claims, "labels": {s: f for s, f in al.to_full.items() if f in cited},
             "citations": [{"id": i, "title": srcs[i].doc, "url": srcs[i].url, "quote": srcs[i].text,
-                           "isBankAnalytics": srcs[i].kind == "alfa"} for i in cited],
+                           "isBankAnalytics": srcs[i].kind == "alfa", "kind": srcs[i].kind} for i in cited],
             "disclaimer": config.DISCLAIMER, "trace": trace}

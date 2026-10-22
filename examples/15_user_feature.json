@@ -1,0 +1,19 @@
+[
+  {
+    "name": "avg_supplier_payment",
+    "title": "Средний платёж поставщику",
+    "type": "number",
+    "expr": "num(r.suppliers.total_rub) / num(r.suppliers.count)",
+    "from_": [
+      "suppliers"
+    ],
+    "text": "",
+    "editable": true,
+    "prompt": true,
+    "scope": [
+      "6d316e96-f31f-57b6-a029-fe1c730ac2ec"
+    ],
+    "author": "user:85fa0263-d12d-57fa-a431-b3eb278f7fe3:6d316e96-f31f-57b6-a029-fe1c730ac2ec",
+    "version": 1
+  }
+]

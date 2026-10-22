@@ -6,6 +6,7 @@ COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev --no-install-project
 COPY alfa_ml ./alfa_ml
 COPY templates ./templates
+COPY features ./features
 COPY profiles ./profiles
 COPY prompts ./prompts
 COPY аналитика_md ./аналитика_md

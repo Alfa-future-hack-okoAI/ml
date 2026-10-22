@@ -1,17 +1,17 @@
 """Шаблоны — схемы решения задачи, без кода: когда применять → какую таблицу заполнить →
 какие расчёты → какие правила решают → как ранжировать. Лежат в templates/*.yaml.
 
-В выражениях доступны: c — признаки компании (data.context), t — таблица из новости,
-x — результаты расчётов, a — разбор новости; функции share(), any_in(), num().
+В выражениях доступны: c — признаки компании (features/*.yaml), t — таблица из новости,
+x — результаты расчётов, a — связь новости с компанией; функции — alfa_ml/expr.py FUNCS.
+Каждое имя c./t./x./a. в выражении проверяется при сохранении: опечатка не пройдёт молча.
 """
 from functools import lru_cache
 from typing import Literal
 
 import yaml
 from pydantic import BaseModel
-from simpleeval import EvalWithCompoundTypes
-
 from alfa_ml import config
+from alfa_ml import expr as expr_mod
 
 
 class Field(BaseModel):
@@ -50,69 +50,76 @@ class Template(BaseModel):
     bank_query: str = ""
     card_guidance: str = ""
     author: str = "team"
-
-
-class _Obj(dict):
-    """Доступ c.has_credit вместо c['has_credit']; отсутствующее поле — None, а не ошибка."""
-    def __getattr__(self, k):
-        v = self.get(k)
-        return _Obj(v) if isinstance(v, dict) else v
-
-
-def _share(side: dict, sections) -> float:
-    secs = side.get("sections", {}) if side else {}
-    return round(sum(v for k, v in secs.items() if k in sections), 3)
-
-
-FUNCS = {"share": _share, "any_in": lambda a, b: bool(set(a or []) & set(b or [])),
-         "num": lambda v, default=0: float(v) if isinstance(v, (int, float)) else default,
-         "abs": abs, "min": min, "max": max, "round": round, "len": len}
+    scope: list[str] = []         # пусто — для всех компаний; иначе только для перечисленных company_id
 
 
 def evaluate(expr: str, company: dict, table: dict, calc: dict, article: dict):
-    ev = EvalWithCompoundTypes(names={"c": _Obj(company), "t": _Obj(table), "x": _Obj(calc), "a": _Obj(article),
-                                      "True": True, "False": False, "None": None}, functions=FUNCS)
-    return ev.eval(expr)
+    return expr_mod.evaluate(expr, c=company, t=table, x=calc, a=article)
 
 
-# Какое предложение профиля компании подтверждает признак (для source_ids правил).
-FIELD_SOURCE = {"has_credit": "products", "has_leasing": "products", "has_deposit": "products",
-                "has_guarantee": "products", "has_factoring": "products", "has_payroll": "products",
-                "has_rko": "products", "has_foreign_trade": "fts", "fts_countries": "fts",
-                "okved_section": "okved", "okved_code": "okved", "region": "region", "revenue": "revenue",
-                "group_revenue": "revenue", "is_large": "revenue", "buyers": "buyers", "suppliers": "suppliers",
-                "buyer_concentration": "buyers", "supplier_concentration": "suppliers"}
+ARTICLE_FIELDS = {"okved_hit", "region_hit", "counterparty_hit", "countries", "importance"}   # pipeline._article_ctx
 
 
-def source_ids_for(uid: str, uses: list[str]) -> list[str]:
-    return sorted({f"company:{uid}:{FIELD_SOURCE[u]}" for u in uses if u in FIELD_SOURCE})
+def source_ids_for(company: dict, uses: list[str]) -> list[str]:
+    """Предложение-источник каждого признака, на который опирается правило (правка пользователя — user:...)."""
+    src = company.get("_src", {})
+    return sorted({src.get(u, f"company:{company.get('company_id')}:{u}") for u in uses})
+
+
+def applies(t: "Template", company: dict) -> bool:
+    return not t.scope or company.get("company_id") in t.scope
 
 
 @lru_cache(maxsize=1)
 def load_all() -> dict[str, Template]:
+    """Командные шаблоны (templates/) и пользовательские (state/user_templates/); id не пересекаются — это проверяет save()."""
     out = {}
-    for f in sorted(config.TEMPLATES_DIR.glob("*.yaml")):
+    for f in sorted(config.TEMPLATES_DIR.glob("*.yaml")) + sorted(config.USER_TEMPLATES_DIR.glob("*.yaml")):
         t = Template(**yaml.safe_load(f.read_text(encoding="utf-8")))
         out[t.id] = t
     return out
 
 
 def validate(text: str) -> Template:
-    """Проверка шаблона перед сохранением (в т.ч. присланного пользователем): схема + выражения разбираются."""
+    """Проверка шаблона перед сохранением (в т.ч. присланного пользователем): схема, выражения разбираются,
+    все имена c./t./x./a. существуют."""
+    from alfa_ml import features
     t = Template(**yaml.safe_load(text))
-    dummy = {"buyers": {}, "suppliers": {}}
-    for expr in [r.when for r in t.rules] + [b.when for b in t.relevance] + list(t.calculations.values()):
+    known = {"c": features.names() | {"company_id"}, "t": {f.name for f in t.table}, "x": set(t.calculations),
+             "a": ARTICLE_FIELDS}
+    exprs = [r.when for r in t.rules] + [b.when for b in t.relevance] + list(t.calculations.values())
+    for e in exprs:
+        for var, attr in expr_mod.refs(e):
+            if var in known and attr not in known[var]:
+                raise ValueError(f"выражение «{e}»: {var}.{attr} не существует; доступны: {', '.join(sorted(known[var]))}")
         try:
-            evaluate(expr, dummy, {}, {}, {})
-        except (SyntaxError, NameError) as e:
-            raise ValueError(f"выражение «{expr}»: {e}")
+            evaluate(e, {"buyers": {}, "suppliers": {}}, {}, {}, {})
+        except (SyntaxError, NameError) as err:
+            raise ValueError(f"выражение «{e}»: {err}")
         except Exception:
             pass   # на пустых данных выражение может упасть по типам — синтаксис при этом верный
+    for u in {u for r in t.rules for u in r.uses} | {u for b in t.relevance for u in b.uses}:
+        if u not in known["c"]:
+            raise ValueError(f"uses: признака «{u}» нет в реестре features/*.yaml")
     return t
 
 
-def save(text: str) -> Template:
+def save(text: str, author: str | None = None, scope: list[str] | None = None) -> Template:
+    """Сохранить шаблон новой версией; прежняя версия — в templates/_history/."""
     t = validate(text)
-    (config.TEMPLATES_DIR / f"{t.id}.yaml").write_text(text, encoding="utf-8")
+    old = load_all().get(t.id)
+    if old and old.author == "team" and author and author != "team":
+        raise ValueError(f"шаблон «{t.id}» принадлежит команде; выберите другой id")
+    t = t.model_copy(update={"version": max(t.version, old.version + 1) if old else t.version,
+                             **({"author": author} if author else {}), **({"scope": scope} if scope is not None else {})})
+    folder = config.TEMPLATES_DIR if t.author == "team" else config.USER_TEMPLATES_DIR
+    if old:
+        hist = folder / "_history"
+        hist.mkdir(exist_ok=True)
+        src = folder / f"{t.id}.yaml"
+        if src.exists():
+            (hist / f"{t.id}@v{old.version}.yaml").write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
+    (folder / f"{t.id}.yaml").write_text(
+        yaml.safe_dump(t.model_dump(), allow_unicode=True, sort_keys=False), encoding="utf-8")
     load_all.cache_clear()
     return t

@@ -42,7 +42,8 @@ def test_rate_hold_fires_credit_risk_with_sources():
     chans = pipeline.channels(a, "U_1", COMPANY)
     credit = [c for c in chans if c.channel == "Стоимость заёмных средств"]
     assert credit and credit[0].status == "high_risk"
-    assert "company:U_1:products" in credit[0].source_ids and "news:n1:s2" in credit[0].source_ids
+    assert "company:U_1:has_credit" in credit[0].source_ids and "news:n1:s2" in credit[0].source_ids
+    assert credit[0].inputs["c.has_credit"] is True and credit[0].inputs["x.money_stays_expensive"] is True
 
 
 def test_match_explains_factors():

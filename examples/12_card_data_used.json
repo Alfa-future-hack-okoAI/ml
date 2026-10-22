@@ -1,0 +1,609 @@
+{
+  "companyFeatures": [
+    {
+      "name": "company_name",
+      "title": "Название",
+      "value": "СтройСнаб «Белодама»",
+      "origin": "account",
+      "sourceId": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:company_name",
+      "formula": "r.name",
+      "fromFields": [
+        "name"
+      ],
+      "note": null,
+      "author": "team",
+      "usedInCard": false
+    },
+    {
+      "name": "okved_code",
+      "title": "Основной ОКВЭД",
+      "value": "46.73.6",
+      "origin": "account",
+      "sourceId": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:okved_code",
+      "formula": "r.mainokved_code",
+      "fromFields": [
+        "mainokved_code",
+        "mainokved_name"
+      ],
+      "note": null,
+      "author": "team",
+      "usedInCard": true
+    },
+    {
+      "name": "okved_name",
+      "title": "Название основного ОКВЭД",
+      "value": "Торговля оптовая прочими строительными материалами и изделиями",
+      "origin": "account",
+      "sourceId": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:okved_name",
+      "formula": "r.mainokved_name",
+      "fromFields": [
+        "mainokved_name"
+      ],
+      "note": null,
+      "author": "team",
+      "usedInCard": false
+    },
+    {
+      "name": "okved_section",
+      "title": "Раздел ОКВЭД",
+      "value": "G",
+      "origin": "account",
+      "sourceId": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:okved_section",
+      "formula": "okved_section(r.mainokved_code)",
+      "fromFields": [
+        "mainokved_code"
+      ],
+      "note": null,
+      "author": "team",
+      "usedInCard": true
+    },
+    {
+      "name": "region",
+      "title": "Регион",
+      "value": "Калининградская область",
+      "origin": "account",
+      "sourceId": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:region",
+      "formula": "r.region",
+      "fromFields": [
+        "region",
+        "city"
+      ],
+      "note": null,
+      "author": "team",
+      "usedInCard": false
+    },
+    {
+      "name": "revenue",
+      "title": "Выручка компании за 2025 год, ₽",
+      "value": 7013488.0,
+      "origin": "account",
+      "sourceId": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:revenue",
+      "formula": "r.revenue_company",
+      "fromFields": [
+        "revenue_company"
+      ],
+      "note": null,
+      "author": "team",
+      "usedInCard": false
+    },
+    {
+      "name": "group_revenue",
+      "title": "Выручка группы компаний, ₽",
+      "value": null,
+      "origin": "account",
+      "sourceId": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:group_revenue",
+      "formula": "r.group_revenue",
+      "fromFields": [
+        "group_id",
+        "revenue_company"
+      ],
+      "note": null,
+      "author": "team",
+      "usedInCard": false
+    },
+    {
+      "name": "is_large",
+      "title": "Крупный бизнес (выручка группы > 15 млрд ₽)",
+      "value": false,
+      "origin": "account",
+      "sourceId": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:is_large",
+      "formula": "num(f.group_revenue or f.revenue) > 15e9",
+      "fromFields": [
+        "group_revenue",
+        "revenue_company"
+      ],
+      "note": null,
+      "author": "team",
+      "usedInCard": false
+    },
+    {
+      "name": "client_type",
+      "title": "Статус клиента банка",
+      "value": "CLOSE_CLIENT",
+      "origin": "account",
+      "sourceId": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:client_type",
+      "formula": "r.cl_type",
+      "fromFields": [
+        "cl_type"
+      ],
+      "note": null,
+      "author": "team",
+      "usedInCard": false
+    },
+    {
+      "name": "workers",
+      "title": "Численность сотрудников (ФНС)",
+      "value": "Менее 15",
+      "origin": "account",
+      "sourceId": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:workers",
+      "formula": "r.amount_workers_fns_gradation",
+      "fromFields": [
+        "amount_workers_fns_gradation"
+      ],
+      "note": null,
+      "author": "team",
+      "usedInCard": false
+    },
+    {
+      "name": "age",
+      "title": "Возраст компании, лет",
+      "value": "8-15",
+      "origin": "account",
+      "sourceId": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:age",
+      "formula": "r.company_age_years_gradation",
+      "fromFields": [
+        "company_age_years_gradation"
+      ],
+      "note": null,
+      "author": "team",
+      "usedInCard": false
+    },
+    {
+      "name": "stage",
+      "title": "Стадия развития",
+      "value": "Оптимизация",
+      "origin": "account",
+      "sourceId": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:stage",
+      "formula": "r.eco_mark_label",
+      "fromFields": [
+        "eco_mark_label"
+      ],
+      "note": null,
+      "author": "team",
+      "usedInCard": false
+    },
+    {
+      "name": "ownership",
+      "title": "Форма собственности",
+      "value": "ЧАСТНАЯ СОБСТВЕННОСТЬ",
+      "origin": "account",
+      "sourceId": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:ownership",
+      "formula": "r.okfs_name",
+      "fromFields": [
+        "okfs_name"
+      ],
+      "note": null,
+      "author": "team",
+      "usedInCard": false
+    },
+    {
+      "name": "negative_mark",
+      "title": "Негативная отметка",
+      "value": false,
+      "origin": "account",
+      "sourceId": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:negative_mark",
+      "formula": "bool(r.negativemark)",
+      "fromFields": [
+        "negativemark"
+      ],
+      "note": null,
+      "author": "team",
+      "usedInCard": false
+    },
+    {
+      "name": "has_rko",
+      "title": "Есть РКО в Альфа-Банке",
+      "value": false,
+      "origin": "account",
+      "sourceId": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:has_rko",
+      "formula": "bool(r.cl_product_rko_mark)",
+      "fromFields": [
+        "cl_product_rko_mark"
+      ],
+      "note": null,
+      "author": "team",
+      "usedInCard": false
+    },
+    {
+      "name": "has_guarantee",
+      "title": "Есть банковские гарантии",
+      "value": false,
+      "origin": "account",
+      "sourceId": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:has_guarantee",
+      "formula": "bool(r.cl_product_gar_mark)",
+      "fromFields": [
+        "cl_product_gar_mark"
+      ],
+      "note": null,
+      "author": "team",
+      "usedInCard": false
+    },
+    {
+      "name": "has_credit",
+      "title": "Есть кредит",
+      "value": false,
+      "origin": "account",
+      "sourceId": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:has_credit",
+      "formula": "bool(r.cl_product_loa_mark)",
+      "fromFields": [
+        "cl_product_loa_mark"
+      ],
+      "note": null,
+      "author": "team",
+      "usedInCard": false
+    },
+    {
+      "name": "has_leasing",
+      "title": "Есть лизинг",
+      "value": false,
+      "origin": "account",
+      "sourceId": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:has_leasing",
+      "formula": "bool(r.cl_product_lea_mark)",
+      "fromFields": [
+        "cl_product_lea_mark"
+      ],
+      "note": null,
+      "author": "team",
+      "usedInCard": false
+    },
+    {
+      "name": "has_deposit",
+      "title": "Есть депозит",
+      "value": false,
+      "origin": "account",
+      "sourceId": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:has_deposit",
+      "formula": "bool(r.cl_product_dep_mark)",
+      "fromFields": [
+        "cl_product_dep_mark"
+      ],
+      "note": null,
+      "author": "team",
+      "usedInCard": false
+    },
+    {
+      "name": "has_payroll",
+      "title": "Есть зарплатный проект",
+      "value": false,
+      "origin": "account",
+      "sourceId": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:has_payroll",
+      "formula": "bool(r.cl_product_zpp_mark)",
+      "fromFields": [
+        "cl_product_zpp_mark"
+      ],
+      "note": null,
+      "author": "team",
+      "usedInCard": false
+    },
+    {
+      "name": "has_factoring",
+      "title": "Есть факторинг",
+      "value": false,
+      "origin": "account",
+      "sourceId": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:has_factoring",
+      "formula": "bool(r.factoring_mark)",
+      "fromFields": [
+        "factoring_mark"
+      ],
+      "note": null,
+      "author": "team",
+      "usedInCard": false
+    },
+    {
+      "name": "has_foreign_trade",
+      "title": "Ведёт внешнеэкономическую деятельность (ФТС)",
+      "value": false,
+      "origin": "account",
+      "sourceId": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:has_foreign_trade",
+      "formula": "bool(r.fts_flag) or len(r.fts_countries or []) > 0",
+      "fromFields": [
+        "fts_flag",
+        "fts_country_name"
+      ],
+      "note": null,
+      "author": "team",
+      "usedInCard": false
+    },
+    {
+      "name": "fts_countries",
+      "title": "Страны ВЭД",
+      "value": [],
+      "origin": "account",
+      "sourceId": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:fts_countries",
+      "formula": "r.fts_countries or []",
+      "fromFields": [
+        "fts_country_name"
+      ],
+      "note": null,
+      "author": "team",
+      "usedInCard": false
+    },
+    {
+      "name": "buyers",
+      "title": "Поступления от контрагентов с 1 января",
+      "value": {
+        "total_rub": 0,
+        "count": 0,
+        "top1_share": null,
+        "known_share": 0,
+        "sections": {}
+      },
+      "origin": "account",
+      "sourceId": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:buyers",
+      "formula": "r.buyers",
+      "fromFields": [
+        "payments"
+      ],
+      "note": null,
+      "author": "team",
+      "usedInCard": false
+    },
+    {
+      "name": "suppliers",
+      "title": "Платежи контрагентам с 1 января",
+      "value": {
+        "total_rub": 45006000.0,
+        "count": 1,
+        "top1_share": 1.0,
+        "known_share": 0.0,
+        "sections": {}
+      },
+      "origin": "account",
+      "sourceId": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:suppliers",
+      "formula": "r.suppliers",
+      "fromFields": [
+        "payments"
+      ],
+      "note": null,
+      "author": "team",
+      "usedInCard": true
+    },
+    {
+      "name": "buyer_concentration",
+      "title": "Выручка зависит от одного покупателя (доля крупнейшего ≥ 40%)",
+      "value": false,
+      "origin": "account",
+      "sourceId": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:buyer_concentration",
+      "formula": "num(f.buyers.top1_share) >= 0.4",
+      "fromFields": [
+        "payments"
+      ],
+      "note": null,
+      "author": "team",
+      "usedInCard": false
+    },
+    {
+      "name": "supplier_concentration",
+      "title": "Закупки зависят от одного поставщика (доля крупнейшего ≥ 40%)",
+      "value": true,
+      "origin": "account",
+      "sourceId": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:supplier_concentration",
+      "formula": "num(f.suppliers.top1_share) >= 0.4",
+      "fromFields": [
+        "payments"
+      ],
+      "note": null,
+      "author": "team",
+      "usedInCard": true
+    },
+    {
+      "name": "tax_regime",
+      "title": "Налоговый режим",
+      "value": "УСН",
+      "origin": "user",
+      "sourceId": "user:6d316e96-f31f-57b6-a029-fe1c730ac2ec:tax_regime",
+      "formula": "r.tax_regime",
+      "fromFields": [
+        "tax_regime"
+      ],
+      "note": "уточнено пользователем: у нас упрощёнка (УСН)",
+      "author": "team",
+      "usedInCard": true
+    },
+    {
+      "name": "sales_model",
+      "title": "Модель продаж",
+      "value": null,
+      "origin": "account",
+      "sourceId": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:sales_model",
+      "formula": "r.sales_model",
+      "fromFields": [
+        "sales_model"
+      ],
+      "note": null,
+      "author": "team",
+      "usedInCard": false
+    },
+    {
+      "name": "primary_sales_channel",
+      "title": "Основной канал продаж",
+      "value": null,
+      "origin": "account",
+      "sourceId": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:primary_sales_channel",
+      "formula": "r.primary_sales_channel",
+      "fromFields": [
+        "primary_sales_channel"
+      ],
+      "note": null,
+      "author": "team",
+      "usedInCard": false
+    },
+    {
+      "name": "key_vulnerability",
+      "title": "Главная уязвимость бизнеса",
+      "value": null,
+      "origin": "account",
+      "sourceId": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:key_vulnerability",
+      "formula": "r.key_vulnerability",
+      "fromFields": [
+        "key_vulnerability"
+      ],
+      "note": null,
+      "author": "team",
+      "usedInCard": false
+    },
+    {
+      "name": "seasonality",
+      "title": "Сезонность",
+      "value": null,
+      "origin": "account",
+      "sourceId": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:seasonality",
+      "formula": "r.seasonality",
+      "fromFields": [
+        "seasonality"
+      ],
+      "note": null,
+      "author": "team",
+      "usedInCard": false
+    },
+    {
+      "name": "ceo_goal",
+      "title": "Цель руководителя",
+      "value": null,
+      "origin": "account",
+      "sourceId": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:ceo_goal",
+      "formula": "r.ceo_goal",
+      "fromFields": [
+        "ceo_goal"
+      ],
+      "note": null,
+      "author": "team",
+      "usedInCard": false
+    },
+    {
+      "name": "user_notes",
+      "title": "Уточнения пользователя о компании",
+      "value": [
+        "Основной покупатель — федеральные торговые сети."
+      ],
+      "origin": "user",
+      "sourceId": "user:6d316e96-f31f-57b6-a029-fe1c730ac2ec:user_notes",
+      "formula": "[]",
+      "fromFields": [],
+      "note": null,
+      "author": "team",
+      "usedInCard": true
+    },
+    {
+      "name": "avg_supplier_payment",
+      "title": "Средний платёж поставщику",
+      "value": 45006000.0,
+      "origin": "account",
+      "sourceId": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:avg_supplier_payment",
+      "formula": "num(r.suppliers.total_rub) / num(r.suppliers.count)",
+      "fromFields": [
+        "suppliers"
+      ],
+      "note": null,
+      "author": "team",
+      "usedInCard": false
+    }
+  ],
+  "eventTable": [
+    {
+      "template_id": "demand",
+      "name": "demand_move",
+      "value": "down",
+      "quote": "снижение темпов производства и продаж",
+      "source_ids": [
+        "news:a5a43993-af58-4c2f-b48e-3027ca20c8b2:s1",
+        "news:a5a43993-af58-4c2f-b48e-3027ca20c8b2:s4",
+        "news:a5a43993-af58-4c2f-b48e-3027ca20c8b2:s5"
+      ]
+    },
+    {
+      "template_id": "demand",
+      "name": "sectors",
+      "value": "автопром, легковой сегмент",
+      "quote": "нашего ведущего автопроизводителя в легковом сегменте - \"АвтоВАЗа\"",
+      "source_ids": [
+        "news:a5a43993-af58-4c2f-b48e-3027ca20c8b2:s5"
+      ]
+    },
+    {
+      "template_id": "regulation",
+      "name": "measure",
+      "value": "приостановка программ господдержки спроса по линии льготного автокредитования",
+      "quote": "Приостановка программ господдержки спроса по линии льготного автокредитования",
+      "source_ids": [
+        "news:a5a43993-af58-4c2f-b48e-3027ca20c8b2:s4",
+        "news:a5a43993-af58-4c2f-b48e-3027ca20c8b2:s5"
+      ]
+    },
+    {
+      "template_id": "regulation",
+      "name": "burden",
+      "value": null,
+      "quote": null,
+      "source_ids": []
+    },
+    {
+      "template_id": "regulation",
+      "name": "sectors",
+      "value": "автопром",
+      "quote": "нашего ведущего автопроизводителя в легковом сегменте",
+      "source_ids": [
+        "news:a5a43993-af58-4c2f-b48e-3027ca20c8b2:s5"
+      ]
+    }
+  ],
+  "rules": [
+    {
+      "template": "demand",
+      "channel": "Выручка от продаж",
+      "status": "high_risk",
+      "level": "medium",
+      "because": "Торговля и услуги первыми теряют выручку при охлаждении спроса",
+      "when": "c.okved_section in ('G', 'I') and t.demand_move == 'down'",
+      "inputs": {
+        "c.okved_section": "G",
+        "t.demand_move": "down"
+      }
+    }
+  ],
+  "matchFactors": [
+    {
+      "why": "Спрос и инфляция влияют на всех",
+      "weight": 0.135,
+      "sourceIds": []
+    },
+    {
+      "why": "Торговля и услуги напрямую зависят от спроса",
+      "weight": 0.36,
+      "sourceIds": [
+        "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:okved_section"
+      ]
+    },
+    {
+      "why": "Мера касается отрасли компании",
+      "weight": 0.4,
+      "sourceIds": [
+        "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:okved_section"
+      ]
+    }
+  ],
+  "templates": [
+    "demand",
+    "regulation"
+  ],
+  "profile": {
+    "id": "85fa0263-d12d-57fa-a431-b3eb278f7fe3:6d316e96-f31f-57b6-a029-fe1c730ac2ec",
+    "version": 1,
+    "weights": {},
+    "focus": [],
+    "muted": [],
+    "minLevel": "low"
+  },
+  "contextVersion": "sha256:634a49bda8b175edc8f5a6b2bbc06df87e6096736cd32f80c5b03dc60d543f37|u4",
+  "cardVersion": 5,
+  "instruction": "распиши подробнее, что это значит для нас с учётом УСН"
+}

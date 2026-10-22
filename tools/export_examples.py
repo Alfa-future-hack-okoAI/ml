@@ -32,7 +32,7 @@ def main(card_id=None):
     short = a.model_dump(mode="json")
     short["sentences"] = short["sentences"][:6] + [f"… всего {len(a.sentences)} предложений"]
     dump("02_processed_article.json", short)
-    f, src = data.context(card.company_id)
+    f, src, _ = data.context(card.company_id)
     dump("03_company_context.json", {"features": f, "sources": {k: v.model_dump(mode="json") for k, v in src.items()}})
     dump("04_match.json", pipeline.match(a, card.company_id))
     dump("05_channels.json", pipeline.channels(a, card.company_id, f))

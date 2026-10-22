@@ -27,20 +27,33 @@ MODELS = {
 # поэтому для чата рассуждения включены по умолчанию.
 REASONING = {role: os.environ.get(f"REASONING_{role.upper()}", "on" if role == "chat" else "off") == "on" for role in MODELS}
 
-DATA_DIR =Path(os.environ.get("DATA_DIR", ROOT / "От организаторов данные для участников"))
+DATA_DIR = Path(os.environ.get("DATA_DIR", ROOT / "От организаторов данные для участников"))
 ANALYTICS_DIR = Path(os.environ.get("ANALYTICS_DIR", ROOT / "аналитика_md"))
 TEMPLATES_DIR = Path(os.environ.get("TEMPLATES_DIR", ROOT / "templates"))
 PROFILES_DIR = Path(os.environ.get("PROFILES_DIR", ROOT / "profiles"))
+COMPANY_NAMES_CSV = Path(os.environ.get("COMPANY_NAMES_CSV", ROOT / "от_команды" / "companies_names.csv"))
 STATE_DIR = Path(os.environ.get("STATE_DIR", ROOT / "state"))
 STATE_DIR.mkdir(parents=True, exist_ok=True)
+# Шаблоны и признаки, добавленные пользователями, — отдельно от командных (не в git, у каждого развёртывания свои).
+USER_TEMPLATES_DIR = STATE_DIR / "user_templates"
+USER_FEATURES_FILE = STATE_DIR / "user_features.yaml"
+USER_TEMPLATES_DIR.mkdir(exist_ok=True)
 
 RABBITMQ_URL = os.environ.get("RABBITMQ_URL", "amqp://news:news_local@localhost:25672/news")
 RABBITMQ_EXCHANGE = os.environ.get("RABBITMQ_EXCHANGE", "news.events")
 RABBITMQ_IN_QUEUE = os.environ.get("RABBITMQ_IN_QUEUE", "news.collected")
 RABBITMQ_OUT_KEY = os.environ.get("RABBITMQ_OUT_KEY", "news.article.processed.v1")
 RABBITMQ_OUT_QUEUE = os.environ.get("RABBITMQ_OUT_QUEUE", "news.article.processed")
+# Карточки по запросу: Account-Service шлёт company.ai-preparation.requested, ответ — company.ai-preparation.completed.
+RABBITMQ_PREP_EXCHANGE = os.environ.get("RABBITMQ_PREP_EXCHANGE", RABBITMQ_EXCHANGE)
+RABBITMQ_PREP_KEY = os.environ.get("RABBITMQ_PREP_KEY", "company.ai-preparation.requested.v1")
+RABBITMQ_PREP_QUEUE = os.environ.get("RABBITMQ_PREP_QUEUE", "ml.company.ai-preparation.requested")
+RABBITMQ_PREP_OUT_KEY = os.environ.get("RABBITMQ_PREP_OUT_KEY", "company.ai-preparation.completed.v1")
+RABBITMQ_PREP_OUT_QUEUE = os.environ.get("RABBITMQ_PREP_OUT_QUEUE", "company.ai-preparation.completed")
 
-# Компании, для которых в фоне строятся карточки (через запятую). Пусто — демо-набор из data.py.
+# Карточки строятся по запросу (событие Account-Service). AUTO_CARDS=1 — ещё и сразу при поступлении новости
+# для компаний DEMO_COMPANIES (через запятую; пусто — демо-набор из data.py).
+AUTO_CARDS = os.environ.get("AUTO_CARDS", "0") == "1"
 DEMO_COMPANIES = [c for c in os.environ.get("DEMO_COMPANIES", "").split(",") if c]
 CARDS_PER_EVENT = int(os.environ.get("CARDS_PER_EVENT", "3"))   # бюджет: карточки только для топ-N компаний
 MIN_MATCH_SCORE = float(os.environ.get("MIN_MATCH_SCORE", "0.35"))

@@ -7,6 +7,7 @@ services:
       RABBITMQ_URL: ${RABBITMQ_DOCKER_URL:-amqp://news:news_local@host.docker.internal:25672/news}
       DATA_DIR: /data
       STATE_DIR: /state
+      COMPANY_NAMES_CSV: /data/companies_names.csv   # необязательно: синтетические названия от команды
     volumes:
       - ${DATA_HOST_DIR:-./От организаторов данные для участников}:/data:ro
       - ml-state:/state

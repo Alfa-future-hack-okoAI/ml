@@ -2,6 +2,7 @@ profile_id: preset:TREASURER
 version: 1
 role: TREASURER
 title: Руководитель казначейства
+aliases: [руководитель казначейства, казначей]
 channel_weights:
   key_rate: 1.6
   fx_trade: 1.5

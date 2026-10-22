@@ -1,0 +1,110 @@
+"""Модульность и прозрачность: реестр признаков, контекст из Account-Service, правки пользователя,
+проверка шаблонов и признаков, карточки по запросу (без LLM и RabbitMQ)."""
+import json
+from datetime import datetime, timezone
+
+import pytest
+
+from alfa_ml import config, data, features, pipeline, service, store
+from alfa_ml import templates as tpl
+from alfa_ml.contracts import AiPreparationRequested, ProcessedArticle, TableValue, TemplateHit
+
+EVENT = json.loads((config.ROOT / "examples" / "10_ai_preparation_requested.json").read_text(encoding="utf-8"))
+UID = EVENT["company_id"]
+
+
+def test_csv_features_have_formula_and_source():
+    uid = data.demo_companies()[0]
+    f, src, rows = data.context(uid)
+    row = next(r for r in rows if r.name == "has_leasing")
+    assert row.formula == "bool(r.cl_product_lea_mark)" and row.origin == "data"
+    assert f["has_leasing"] == (row.value is True)
+    assert f"company:{uid}:okved_code" in src and f["okved_section"] == "G"
+
+
+def test_event_context_becomes_same_features():
+    raw = data.raw_from_event(EVENT["context"])
+    f, src, rows = features.compute(raw, UID)
+    assert f["okved_section"] == "G" and f["region"] == "Калининградская область"
+    assert f["revenue"] == pytest.approx(7013488.0) and f["company_name"].startswith("СтройСнаб")
+    assert f["suppliers"]["total_rub"] == pytest.approx(45006000.0) and f["supplier_concentration"] is True
+    assert f["buyers"]["count"] == 0 and all(r.origin == "account" for r in rows)
+
+
+def test_user_override_is_a_layer_with_its_own_source_and_revert():
+    store.save_company(UID, "U_218989", "v1", data.raw_from_event(EVENT["context"]))
+    done = service.apply_company_ops(UID, [{"op": "set_company_field", "field": "tax_regime", "value": "УСН"},
+                                           {"op": "set_company_field", "field": "buyers", "value": {}},   # не редактируется
+                                           {"op": "add_company_note", "text": "Основной покупатель — федеральные сети"}], by="test")
+    assert len(done) == 2
+    f, src, rows = data.context(UID)
+    assert f["tax_regime"] == "УСН" and f"user:{UID}:tax_regime" in src
+    assert "федеральные сети" in src[f"user:{UID}:user_notes"].text
+    assert next(r for r in rows if r.name == "tax_regime").origin == "user"
+    v = next(o for o in store.override_history(UID) if o["name"] == "tax_regime")["version"]
+    service.apply_company_ops(UID, [{"op": "revert", "version": v}], by="test")
+    assert data.context(UID)[0]["tax_regime"] is None
+
+
+def test_template_with_unknown_feature_rejected():
+    bad = ("id: t1\ntitle: x\ndescription: x\ntable: [{name: price, type: number, description: x}]\n"
+           "rules:\n  - {when: 'c.has_kredit and t.price > 1', status: high_risk, level: low, channel: x, because: x}\n")
+    with pytest.raises(ValueError, match="has_kredit"):
+        tpl.validate(bad)
+    with pytest.raises(ValueError, match="t.cost"):
+        tpl.validate(bad.replace("c.has_kredit and t.price", "c.has_credit and t.cost"))
+
+
+def test_feature_validation_and_user_scope():
+    with pytest.raises(ValueError, match="r.revenu"):
+        features.validate("name: big\ntitle: x\nexpr: r.revenu > 1\n", data.RAW_FIELDS)
+    ft = features.validate("name: big_supplier_flow\ntitle: Платежи поставщикам > 10 млн\ntype: bool\n"
+                           "expr: num(f.suppliers.total_rub) > 1e7\nfrom: [payments]\n", data.RAW_FIELDS)
+    features.save(ft.model_copy(update={"author": "user:test", "scope": [UID]}))
+    assert config.USER_FEATURES_FILE.exists()
+    assert data.context(UID)[0]["big_supplier_flow"] is True
+    assert "big_supplier_flow" not in data.context(data.demo_companies()[0])[0]     # чужой компании не касается
+    with pytest.raises(ValueError):
+        features.save(features.Feature(name="has_credit", title="x", expr="True", author="user:test"))   # командный
+
+
+def test_clean_text_removes_internal_aliases():
+    assert pipeline.clean_text("может поддержать выручку (N11), но [B2, C3] осторожно") == "может поддержать выручку, но осторожно"
+    assert pipeline.clean_text("B2B-продажи растут") == "B2B-продажи растут"
+
+
+def test_role_alias_maps_to_preset():
+    assert store.preset_for("финансовый директор").role == "CFO"
+    assert store.preset_for("другие руководители").role == "TOP_MANAGER"
+    assert store.preset_for("непонятно кто").role == "CEO"
+
+
+def test_prepare_builds_cards_on_request(monkeypatch):
+    a = ProcessedArticle(news_id="n-prep", event_id="n-prep", title="Налог для оптовой торговли", url=None,
+                         published_at=datetime.now(timezone.utc), source="test", summary="s", importance=4,
+                         okved_sections=["G"],
+                         templates=[TemplateHit(template_id="regulation", template_version=1, confidence=1.0,
+                                                table=[TableValue(name="burden", value="more", source_ids=["news:n-prep:s1"])])])
+    store.save_article(a)
+    built = []
+
+    def fake_build(art, uid, instruction=None, prev=None):
+        c = pipeline.Card(card_id=f"card_{art.event_id}_{uid}", event_id=art.event_id, company_id=uid, status="high_risk",
+                          level="medium", score=0.6, what_happened=[], why_important=[], consequences=[], actions=[],
+                          bank_view=[], channels=pipeline.channels(art, uid, data.context(uid)[0]), factors=[], sources={},
+                          company_features=data.context(uid)[2], disclaimer="", trace=[], created_at=datetime.now(timezone.utc),
+                          context_version=data.context_version(uid))
+        built.append(c.card_id)
+        return c
+    monkeypatch.setattr(pipeline, "build_card", fake_build)
+    out = service.prepare(AiPreparationRequested(**EVENT))
+    assert out["request_id"] == EVENT["request_id"] and out["profile"]["preset"] == "CFO"
+    assert [c["id"] for c in out["cards"]] == [f"card_n-prep_{UID}"]
+    used = out["cards"][0]["dataUsed"]
+    assert any(r["name"] == "okved_section" and r["value"] == "G" for r in used["companyFeatures"])
+    assert used["rules"] and used["rules"][0]["when"]
+    service.prepare(AiPreparationRequested(**EVENT))            # тот же context_version — карточка не пересобирается
+    assert len(built) == 1
+    service.apply_company_ops(UID, [{"op": "set_company_field", "field": "seasonality", "value": "пик весной"}], by="test")
+    service.prepare(AiPreparationRequested(**EVENT))            # пользователь уточнил данные — карточка устарела
+    assert len(built) == 2

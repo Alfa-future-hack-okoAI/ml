@@ -14,6 +14,7 @@
 !/compose.yaml
 !/alfa_ml/
 !/templates/
+!/features/
 !/profiles/
 !/prompts/
 !/docs/

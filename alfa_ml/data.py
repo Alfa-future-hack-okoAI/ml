@@ -1,41 +1,47 @@
-"""Данные о компаниях: загрузка, чистка ловушек (DATA.md, вебинар) и контекст компании."""
+"""Данные о компаниях: сырые поля из двух источников и контекст компании по реестру признаков.
+
+Источники сырых полей (одни и те же имена — колонки df_Uid_data_hack.csv строчными буквами):
+- context из события Account-Service company.ai-preparation.requested — основной, сохраняется в store;
+- CSV организаторов — запасной, для компаний, по которым события ещё не было (демо, тесты).
+Чистка ловушек данных (DATA.md, вебинар) делается здесь, до признаков.
+"""
 from functools import lru_cache
 
 import pandas as pd
 
-from alfa_ml import config
-from alfa_ml.contracts import Sentence
+from alfa_ml import config, features, store
+from alfa_ml.contracts import FeatureValue, Sentence
+from alfa_ml.expr import SECTION_NAMES, okved_section  # noqa: F401 — SECTION_NAMES нужен другим модулям
 
 JUNK_ID = "U_428697"          # артефакт обезличивания: 12 разных компаний под одним ID (вебинар, вопрос 17)
 REVENUE_STUB = 1000           # заглушка «нет данных» (вебинар, вопрос 15)
-LARGE = 15e9                  # крупный бизнес — выручка группы > 15 млрд ₽ (кейс с. 4, вебинар 16)
 
-# Раздел ОКВЭД (буква) по первым двум цифрам кода.
-_SECTIONS = [(1, 3, "A"), (5, 9, "B"), (10, 33, "C"), (35, 35, "D"), (36, 39, "E"), (41, 43, "F"),
-             (45, 47, "G"), (49, 53, "H"), (55, 56, "I"), (58, 63, "J"), (64, 66, "K"), (68, 68, "L"),
-             (69, 75, "M"), (77, 82, "N"), (84, 84, "O"), (85, 85, "P"), (86, 88, "Q"), (90, 93, "R"),
-             (94, 96, "S"), (97, 98, "T"), (99, 99, "U")]
-SECTION_NAMES = {"A": "сельское хозяйство", "B": "добыча", "C": "обрабатывающие производства", "D": "энергетика",
-                 "E": "водоснабжение и отходы", "F": "строительство", "G": "торговля", "H": "транспорт и логистика",
-                 "I": "гостиницы и общепит", "J": "IT и связь", "K": "финансы", "L": "недвижимость",
-                 "M": "профессиональные услуги", "N": "административные услуги", "O": "госуправление",
-                 "P": "образование", "Q": "здравоохранение", "R": "культура и спорт", "S": "прочие услуги",
-                 "T": "домохозяйства", "U": "экстерриториальные организации"}
-
-PRODUCTS = {"CL_PRODUCT_RKO_MARK": "has_rko", "CL_PRODUCT_GAR_MARK": "has_guarantee",
-            "CL_PRODUCT_LOA_MARK": "has_credit", "CL_PRODUCT_LEA_MARK": "has_leasing",
-            "CL_PRODUCT_DEP_MARK": "has_deposit", "CL_PRODUCT_ZPP_MARK": "has_payroll",
-            "FACTORING_MARK": "has_factoring", "FTS_FLAG": "has_foreign_trade"}
+PROFILE_FIELDS = ["org_type", "okfs_name", "company_age_years_gradation", "eco_mark_label", "mainokved_code",
+                  "mainokved_name", "negativemark", "amount_workers_fns_gradation", "amount_workers_spark_gradation",
+                  "cl_type", "cl_product_rko_mark", "cl_product_gar_mark", "cl_product_loa_mark", "cl_product_lea_mark",
+                  "cl_product_dep_mark", "cl_product_zpp_mark", "fts_flag", "fts_country_name", "factoring_mark",
+                  "revenue_company", "group_id", "city", "region", "global_sector"]
+BUSINESS_FIELDS = ["sales_model", "primary_sales_channel", "tax_regime", "key_vulnerability", "seasonality", "ceo_goal"]
+DERIVED_FIELDS = ["name", "external_id", "fts_countries", "group_revenue", "group_size", "buyers", "suppliers"]
+RAW_FIELDS = set(PROFILE_FIELDS + BUSINESS_FIELDS + DERIVED_FIELDS)   # что доступно формулам признаков как r.<поле>
+BOOL_FIELDS = {f for f in PROFILE_FIELDS if f.endswith("_mark") or f in ("fts_flag", "negativemark")}
 
 
-def okved_section(code) -> str | None:
+def _countries(v) -> list[str]:
+    if isinstance(v, list):
+        return [str(c).strip().upper() for c in v if str(c).strip()]
+    return [c.strip().upper() for c in str(v or "").split(",") if c.strip()]
+
+
+def _num(v):
     try:
-        two = int(str(code).split(".")[0][:2])
-    except ValueError:
+        x = float(v)
+    except (TypeError, ValueError):
         return None
-    return next((s for lo, hi, s in _SECTIONS if lo <= two <= hi), None)
+    return None if pd.isna(x) else x
 
 
+# ── CSV организаторов ───────────────────────────────────────────────────────
 @lru_cache(maxsize=1)
 def companies() -> pd.DataFrame:
     d = pd.read_csv(config.DATA_DIR / "df_Uid_data_hack.csv", sep=";")
@@ -43,8 +49,15 @@ def companies() -> pd.DataFrame:
     d.loc[d.REVENUE_COMPANY <= REVENUE_STUB, "REVENUE_COMPANY"] = pd.NA
     d["OKVED_SECTION"] = d.MAINOKVED_CODE.map(okved_section)
     d["GROUP_REVENUE"] = d.groupby("GROUP_ID").REVENUE_COMPANY.transform("sum")
-    d["FTS_COUNTRIES"] = d.FTS_COUNTRY_NAME.fillna("").map(lambda s: [c.strip() for c in s.split(",") if c.strip()])
+    d["GROUP_SIZE"] = d.groupby("GROUP_ID").SYNTHETIC_U.transform("count")
     return d.set_index("SYNTHETIC_U")
+
+
+@lru_cache(maxsize=1)
+def names() -> dict[str, str]:
+    """Синтетические названия компаний от команды (companies_names.csv); нет файла — без названий."""
+    p = config.COMPANY_NAMES_CSV
+    return dict(pd.read_csv(p).values) if p.exists() else {}
 
 
 @lru_cache(maxsize=1)
@@ -54,69 +67,70 @@ def payments() -> pd.DataFrame:
     return p.groupby(["PAYER", "BENEFICIARY"], as_index=False)[["PAY_AMT", "PAY_CNT"]].sum()
 
 
-def _counterparties(uid: str) -> dict:
-    """Концентрация и отрасли контрагентов. Тип связи из платежа не следует (вебинар 23) — только факт денег."""
-    p, d = payments(), companies()
-    out = {}
-    for side, me, other in (("buyers", "BENEFICIARY", "PAYER"), ("suppliers", "PAYER", "BENEFICIARY")):
-        rows = p[p[me] == uid]
-        total = rows.PAY_AMT.sum()
-        if not total:
-            out[side] = {"total_rub": 0, "count": 0, "top1_share": None, "known_share": 0, "sections": {}}
-            continue
-        known = rows[rows[other].isin(d.index)].copy()
-        known["sec"] = known[other].map(d.OKVED_SECTION)
-        sec = (known.groupby("sec").PAY_AMT.sum() / total).round(3).sort_values(ascending=False)
-        out[side] = {"total_rub": float(total), "count": int(len(rows)),
-                     "top1_share": round(float(rows.PAY_AMT.max() / total), 3),
-                     "known_share": round(float(known.PAY_AMT.sum() / total), 3),
-                     "sections": {k: float(v) for k, v in sec.head(5).items()}}
-    return out
+def _side(amounts: pd.Series, sections: pd.Series) -> dict:
+    """amounts — суммы по контрагентам; sections — раздел ОКВЭД контрагента (NaN — неизвестен)."""
+    total = float(amounts.sum())
+    if not total:
+        return {"total_rub": 0, "count": 0, "top1_share": None, "known_share": 0, "sections": {}}
+    known = sections.notna()
+    sec = (amounts[known].groupby(sections[known]).sum() / total).round(3).sort_values(ascending=False)
+    return {"total_rub": total, "count": int(len(amounts)), "top1_share": round(float(amounts.max() / total), 3),
+            "known_share": round(float(amounts[known].sum() / total), 3),
+            "sections": {k: float(v) for k, v in sec.head(5).items()}}
 
 
-def _fmt_rub(x) -> str:
-    if x is None or pd.isna(x):
-        return "нет данных"
-    return f"{x / 1e9:.1f} млрд ₽" if x >= 1e9 else f"{x / 1e6:.0f} млн ₽"
-
-
-@lru_cache(maxsize=1024)
-def context(uid: str) -> tuple[dict, dict[str, Sentence]]:
-    """Признаки компании для шаблонов и ранжирования + предложения-источники для цитирования."""
+@lru_cache(maxsize=4096)
+def raw_from_csv(uid: str) -> dict:
     r = companies().loc[uid]
-    cp = _counterparties(uid)
-    f = {
-        "company_id": uid, "okved_code": str(r.MAINOKVED_CODE), "okved_name": r.MAINOKVED_NAME,
-        "okved_section": r.OKVED_SECTION, "region": r.REGION, "city": r.CITY,
-        "revenue": None if pd.isna(r.REVENUE_COMPANY) else float(r.REVENUE_COMPANY),
-        "group_id": r.GROUP_ID, "group_revenue": float(r.GROUP_REVENUE or 0),
-        "group_size": int((companies().GROUP_ID == r.GROUP_ID).sum()),
-        "is_large": float(r.GROUP_REVENUE or 0) > LARGE, "client_type": r.CL_TYPE,
-        "workers": r.AMOUNT_WORKERS_FNS_GRADATION, "age": r.COMPANY_AGE_YEARS_GRADATION,
-        "stage": r.ECO_MARK_LABEL if isinstance(r.ECO_MARK_LABEL, str) else None,
-        "ownership": r.OKFS_NAME, "fts_countries": r.FTS_COUNTRIES,
-        "buyers": cp["buyers"], "suppliers": cp["suppliers"],
-    }
-    for col, name in PRODUCTS.items():
-        f[name] = bool(r[col] == 1)
-    f["buyer_concentration"] = (cp["buyers"]["top1_share"] or 0) >= 0.4
-    f["supplier_concentration"] = (cp["suppliers"]["top1_share"] or 0) >= 0.4
+    raw = {k.lower(): (None if pd.isna(v) else v) for k, v in r.items() if k.lower() in PROFILE_FIELDS}
+    for k in BOOL_FIELDS:
+        raw[k] = raw.get(k) == 1
+    raw.update(_origin="data", external_id=uid, name=names().get(uid), fts_countries=_countries(raw.get("fts_country_name")),
+               revenue_company=_num(raw.get("revenue_company")), group_revenue=_num(r.GROUP_REVENUE),
+               group_size=int(r.GROUP_SIZE))
+    p, sec = payments(), companies().OKVED_SECTION
+    # тип связи из платежа не следует (вебинар 23) — только факт денег
+    for side, me, other in (("buyers", "BENEFICIARY", "PAYER"), ("suppliers", "PAYER", "BENEFICIARY")):
+        rows = p[p[me] == uid].set_index(other).PAY_AMT
+        raw[side] = _side(rows, pd.Series(rows.index.map(sec), index=rows.index))
+    return raw
 
-    s = lambda field, text: Sentence(id=f"company:{uid}:{field}", kind="company", doc=f"Профиль компании {uid}", text=text)
-    src = [
-        s("okved", f"Основной ОКВЭД {f['okved_code']} — {f['okved_name']} (раздел {f['okved_section']}: {SECTION_NAMES.get(f['okved_section'], '?')})."),
-        s("region", f"Регион регистрации: {f['region']}, {f['city']}."),
-        s("revenue", f"Выручка компании за 2025 год: {_fmt_rub(f['revenue'])}; выручка группы {f['group_id']} ({f['group_size']} юрлиц): {_fmt_rub(f['group_revenue'])}."),
-        s("products", "Продукты банка: " + (", ".join(k for k in PRODUCTS.values() if f[k]) or "нет") + "."),
-        s("fts", f"Внешнеэкономическая деятельность: {', '.join(f['fts_countries']) or 'нет данных ФТС'}."),
-        s("buyers", f"Поступления от контрагентов с 1 января: {_fmt_rub(cp['buyers']['total_rub'])} от {cp['buyers']['count']} плательщиков; "
-                    f"доля крупнейшего — {cp['buyers']['top1_share']}; отрасль известна для доли {cp['buyers']['known_share']} суммы; "
-                    f"разделы ОКВЭД плательщиков: {cp['buyers']['sections']}."),
-        s("suppliers", f"Платежи контрагентам с 1 января: {_fmt_rub(cp['suppliers']['total_rub'])} {cp['suppliers']['count']} получателям; "
-                       f"доля крупнейшего — {cp['suppliers']['top1_share']}; отрасль известна для доли {cp['suppliers']['known_share']} суммы; "
-                       f"разделы ОКВЭД получателей: {cp['suppliers']['sections']}."),
-    ]
-    return f, {x.id: x for x in src}
+
+# ── context из Account-Service ──────────────────────────────────────────────
+def raw_from_event(ctx: dict) -> dict:
+    co = ctx.get("company") or {}
+    prof, biz = co.get("profile") or {}, co.get("business_profile") or {}
+    raw = {k: prof.get(k) for k in PROFILE_FIELDS} | {k: biz.get(k) for k in BUSINESS_FIELDS}
+    for k in BOOL_FIELDS:
+        raw[k] = bool(raw.get(k))
+    rev = _num(raw.get("revenue_company"))
+    raw.update(_origin="account", external_id=co.get("external_id"), name=co.get("name"),
+               fts_countries=_countries(raw.get("fts_country_name")),
+               revenue_company=None if rev is not None and rev <= REVENUE_STUB else rev, group_revenue=None, group_size=None)
+    cps = ctx.get("top_counterparties") or []
+    sec = pd.Series([okved_section(c.get("mainokved_code")) if c.get("mainokved_code") else None for c in cps], dtype=object)
+    for side, key in (("buyers", "incoming_amount"), ("suppliers", "outgoing_amount")):
+        amt = pd.Series([_num(c.get(key)) or 0.0 for c in cps], dtype=float)
+        raw[side] = _side(amt[amt > 0], sec[amt > 0])
+    return raw
+
+
+# ── контекст компании: признаки + источники + таблица для показа ───────────
+def raw(uid: str) -> dict:
+    return store.company_raw(uid) or raw_from_csv(uid)
+
+
+def context_version(uid: str) -> str | None:
+    """Версия контекста Account-Service + номер последней правки пользователя: карточка на другой версии устарела."""
+    base = raw(uid).get("_context_version")
+    ov = store.override_history(uid)
+    return f"{base}|u{ov[-1]['version']}" if ov else base
+
+
+def context(uid: str) -> tuple[dict, dict[str, Sentence], list[FeatureValue]]:
+    """Признаки компании для правил, предложения-источники для цитирования и таблица признаков для пользователя."""
+    r = raw(uid)
+    return features.compute(r, uid, store.overrides(uid))
 
 
 def demo_companies(n: int = 5) -> list[str]:
@@ -124,7 +138,7 @@ def demo_companies(n: int = 5) -> list[str]:
     if config.DEMO_COMPANIES:
         return config.DEMO_COMPANIES
     d = companies()
-    big = d[(d.GROUP_REVENUE > LARGE) & (d.CL_TYPE == "CLIENT") & d.REVENUE_COMPANY.notna()]
+    big = d[(d.GROUP_REVENUE > 15e9) & (d.CL_TYPE == "CLIENT") & d.REVENUE_COMPANY.notna()]
     big = big.sort_values("REVENUE_COMPANY", ascending=False)
     picked, seen = [], set()
     for uid, r in big.iterrows():
