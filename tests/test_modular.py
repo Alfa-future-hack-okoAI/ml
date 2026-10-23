@@ -110,3 +110,17 @@ def test_prepare_builds_cards_on_request(monkeypatch):
     service.apply_company_ops(UID, [{"op": "set_company_field", "field": "seasonality", "value": "пик весной"}], by="test")
     service.prepare(AiPreparationRequested(**EVENT))            # пользователь уточнил данные — карточка устарела
     assert len(built) == 2
+
+
+def test_feed_labels_company_news():
+    uid = data.demo_companies()[0]
+    a = ProcessedArticle(news_id="n-feed", event_id="n-feed", title="Ставка сохранена", url=None,
+                         published_at=datetime.now(timezone.utc), source="test", summary="s", importance=4,
+                         templates=[TemplateHit(template_id="fx_trade", template_version=1, confidence=1.0,
+                                                table=[TableValue(name="rub_move", value="weaker")])])
+    far = a.model_copy(update={"news_id": "n-far", "event_id": "n-far", "templates": []})
+    store.save_article(a); store.save_article(far)
+    p = store.profile("t:feed", "CFO")
+    items = {x["id"]: x for x in service.feed(uid, p, "24h")}
+    assert items["n-feed"]["status"] == "not_analyzed" and items["n-feed"]["statusLabel"] == "Не анализировалась"
+    assert "n-far" not in items and "n-far" in {x["id"] for x in service.feed(uid, p, "24h", scope="all")}

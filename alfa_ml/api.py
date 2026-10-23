@@ -64,9 +64,13 @@ def get_news(news_id: str):
     return store.article(news_id) or _404()
 
 
-@app.get("/v1/feed", summary="Лента: все разобранные новости, ранжированные под профиль (форма GET /api/news/feed)")
-def feed(company_id: str, role: str = "CEO", profile_id: str | None = None, period: str = "24h"):
-    return service.feed(company_id, _profile(profile_id, role, company_id), period)
+@app.get("/v1/feed", summary="Лента новостей компании с меткой: высокий риск / возможность / не учтено / не анализировалась",
+         description="scope=company (по умолчанию) — только новости, связанные с компанией (балл связи ≥ 0,35 или есть карточка); "
+                     "scope=all — все разобранные новости за период. period: 24h, 3d, 7d, 30d. "
+                     "status=not_analyzed — новость подходит компании, но карточку ещё не строили; cardId=null. "
+                     "Полная карточка — GET /v1/cards/{cardId}.")
+def feed(company_id: str, role: str = "CEO", profile_id: str | None = None, period: str = "24h", scope: str = "company"):
+    return service.feed(company_id, _profile(profile_id, role, company_id), period, scope)
 
 
 @app.get("/v1/summary", summary="Сводка: счётчики и карточки «самое важное» (форма GET /api/news/summary)")

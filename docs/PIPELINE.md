@@ -305,7 +305,8 @@ Swagger — `http://localhost:8090/docs`.
 | POST | `/v1/prepare` | то же, что событие `company.ai-preparation.requested`: карточки под компанию и роль |
 | POST | `/v1/news` | загрузить любую новость руками → разбор (и карточки, если передан `company_ids`) |
 | GET | `/v1/news/{id}` | разобранная новость |
-| GET | `/v1/feed`, `/v1/summary` `?company_id=&role=&period=` | лента и сводка под профиль (формы `front-api.md`) |
+| GET | `/v1/feed?company_id=&role=&period=&scope=company` | новости компании с меткой `status` / `statusLabel`: высокий риск, возможность, не учтено, не анализировалась; `scope=all` — все новости |
+| GET | `/v1/summary?company_id=&role=&period=` | сводка: счётчики и до 10 карточек (форма `front-api.md`) |
 | GET | `/v1/cards/{id}`, `/v1/cards/{id}/data`, `/v1/cards/{id}/history` | карточка; все данные, по которым сделан вывод; прежние версии |
 | POST | `/v1/cards/build`, `/v1/cards/{id}/rebuild` | построить; перестроить с уточнением пользователя |
 | POST | `/v1/chat` | чат (форма `POST /api/ai/chat`) |

@@ -101,7 +101,7 @@ def feed_views(company_id: str, p: Profile, hours: int) -> list[ProfileView]:
     return sorted(vs, key=lambda v: -v.rank)
 
 
-PERIOD_HOURS = {"24h": 24, "3d": 72, "7d": 168}
+PERIOD_HOURS = {"24h": 24, "3d": 72, "7d": 168, "30d": 720}
 
 
 def _src_out(card: Card, ids: list[str]) -> list[dict]:
@@ -185,17 +185,36 @@ def summary(company_id: str, p: Profile, period: str = "24h") -> dict:
     }
 
 
-def feed(company_id: str, p: Profile, period: str = "24h") -> list[dict]:
+STATUS_LABELS = {"high_risk": "Высокий риск", "opportunity": "Возможность", "unaccounted": "Не учтено",
+                 "not_analyzed": "Не анализировалась"}
+
+
+def feed(company_id: str, p: Profile, period: str = "24h", scope: str = "company") -> list[dict]:
+    """Лента новостей с меткой для компании.
+
+    scope=company — новости, связанные с компанией (балл связи ≥ MIN_MATCH_SCORE или уже есть карточка);
+    scope=all — все разобранные новости за период.
+    status: high_risk / opportunity / unaccounted (карточка есть, правила шаблонов не сработали) /
+    not_analyzed (карточки для компании ещё нет: её строят по запросу company.ai-preparation.requested).
+    """
     hours = PERIOD_HOURS.get(period, 24)
-    by_event = {v.card.event_id: v for v in feed_views(company_id, p, hours)}
+    cards = {c.event_id: c for c in store.cards(company_id, hours)}
+    company = data.context(company_id)[0] if scope == "company" else None
     out = []
     for a in store.articles(hours, 1):
-        v = by_event.get(a.event_id)
+        c = cards.get(a.event_id)
+        score = c.score if c else (pl.match(a, company_id, company).score if company and a.templates else 0.0)
+        if scope == "company" and not c and score < config.MIN_MATCH_SCORE:
+            continue
+        v = view(c, p) if c else None
+        status = c.status if c else "not_analyzed"
         out.append({"id": a.event_id, "type": "news", "title": a.title, "source": a.source, "url": a.url,
                     "publishedAt": a.published_at.isoformat() if a.published_at else None,
-                    "status": v.card.status if v else "unaccounted", "rank": points(v.rank) if v else None, "rankRaw": v.rank if v else 0.0,
-                    "cardId": v.card.card_id if v else None, "importance": a.importance})
-    out = sorted(out, key=lambda x: (x["rankRaw"], x["publishedAt"] or ""), reverse=True)
+                    "status": status, "statusLabel": STATUS_LABELS[status],
+                    "rank": points(v.rank) if v else None, "rankRaw": v.rank if v else 0.0,
+                    "matchScore": round(score, 3), "cardId": c.card_id if c else None,
+                    "hiddenByProfile": bool(c and not v), "importance": a.importance})
+    out.sort(key=lambda x: (x["rankRaw"], x["matchScore"], x["publishedAt"] or ""), reverse=True)
     for i, x in enumerate(out, 1):
         x["position"] = i
     return out
