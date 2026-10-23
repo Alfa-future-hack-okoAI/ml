@@ -44,12 +44,17 @@ RABBITMQ_EXCHANGE = os.environ.get("RABBITMQ_EXCHANGE", "news.events")
 RABBITMQ_IN_QUEUE = os.environ.get("RABBITMQ_IN_QUEUE", "news.collected")
 RABBITMQ_OUT_KEY = os.environ.get("RABBITMQ_OUT_KEY", "news.article.processed.v1")
 RABBITMQ_OUT_QUEUE = os.environ.get("RABBITMQ_OUT_QUEUE", "news.article.processed")
-# Карточки по запросу: Account-Service шлёт company.ai-preparation.requested, ответ — company.ai-preparation.completed.
-RABBITMQ_PREP_EXCHANGE = os.environ.get("RABBITMQ_PREP_EXCHANGE", RABBITMQ_EXCHANGE)
-RABBITMQ_PREP_KEY = os.environ.get("RABBITMQ_PREP_KEY", "company.ai-preparation.requested.v1")
-RABBITMQ_PREP_QUEUE = os.environ.get("RABBITMQ_PREP_QUEUE", "ml.company.ai-preparation.requested")
-RABBITMQ_PREP_OUT_KEY = os.environ.get("RABBITMQ_PREP_OUT_KEY", "company.ai-preparation.completed.v1")
-RABBITMQ_PREP_OUT_QUEUE = os.environ.get("RABBITMQ_PREP_OUT_QUEUE", "company.ai-preparation.completed")
+# Подготовка по запросу Account-Service — ОТДЕЛЬНЫЙ брокер (vhost account). Имена и аргументы очередей — контракт
+# Account-Service: README_RABBITMQ.md, src/modules/ai_preparations/infrastructure/broker/{names,topology}.py.
+ACCOUNT_RABBITMQ_ENABLED = os.environ.get("ACCOUNT_RABBITMQ_ENABLED", "1") == "1"
+ACCOUNT_RABBITMQ_URL = os.environ.get("ACCOUNT_RABBITMQ_URL", "amqp://account:demo-account-rabbit-password@localhost:25674/account")
+ACCOUNT_EXCHANGE = "account-service.ai"                    # direct
+ACCOUNT_DLX = "account-service.ai.failed"                  # topic, binding #
+ACCOUNT_REQUESTS_QUEUE = "ml-service.company-ai-preparations"
+ACCOUNT_RESULTS_QUEUE = "account-service.ai-results"
+ACCOUNT_KEY_REQUESTED = "company.ai-preparation.requested.v1"
+ACCOUNT_KEY_COMPLETED = "company.ai-preparation.completed.v1"
+ACCOUNT_KEY_FAILED = "company.ai-preparation.failed.v1"
 
 # Карточки строятся по запросу (событие Account-Service). AUTO_CARDS=1 — ещё и сразу при поступлении новости
 # для компаний DEMO_COMPANIES (через запятую; пусто — демо-набор из data.py).

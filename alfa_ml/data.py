@@ -22,7 +22,8 @@ PROFILE_FIELDS = ["org_type", "okfs_name", "company_age_years_gradation", "eco_m
                   "cl_product_dep_mark", "cl_product_zpp_mark", "fts_flag", "fts_country_name", "factoring_mark",
                   "revenue_company", "group_id", "city", "region", "global_sector"]
 BUSINESS_FIELDS = ["sales_model", "primary_sales_channel", "tax_regime", "key_vulnerability", "seasonality", "ceo_goal"]
-DERIVED_FIELDS = ["name", "external_id", "fts_countries", "group_revenue", "group_size", "buyers", "suppliers"]
+DERIVED_FIELDS = ["name", "external_id", "fts_countries", "group_revenue", "group_size", "buyers", "suppliers",
+                  "is_large", "group_revenue_complete", "excluded_from_ml"]   # последние три — из ml_context Account-Service
 RAW_FIELDS = set(PROFILE_FIELDS + BUSINESS_FIELDS + DERIVED_FIELDS)   # что доступно формулам признаков как r.<поле>
 BOOL_FIELDS = {f for f in PROFILE_FIELDS if f.endswith("_mark") or f in ("fts_flag", "negativemark")}
 
@@ -107,6 +108,18 @@ def raw_from_event(ctx: dict) -> dict:
     raw.update(_origin="account", external_id=co.get("external_id"), name=co.get("name"),
                fts_countries=_countries(raw.get("fts_country_name")),
                revenue_company=None if rev is not None and rev <= REVENUE_STUB else rev, group_revenue=None, group_size=None)
+    mc = ctx.get("ml_context")
+    if mc:   # агрегаты Account-Service по всей платёжной сети и группе (docs/ML_CONTEXT.md) — точнее, чем топ-10 ниже
+        raw.update(revenue_company=_num(mc.get("revenue")), group_revenue=_num(mc.get("group_revenue")),
+                   group_size=mc.get("group_size"), is_large=mc.get("is_large"),
+                   group_revenue_complete=mc.get("group_revenue_complete"), excluded_from_ml=mc.get("excluded_from_ml"))
+        for side in ("buyers", "suppliers"):
+            d = mc.get(side) or {}
+            secs = {k: _num(v) for k, v in (d.get("sections") or {}).items()}
+            raw[side] = {"total_rub": _num(d.get("total_amount")) or 0, "count": d.get("count") or 0,
+                         "top1_share": _num(d.get("top1_share")), "known_share": _num(d.get("known_share")) or 0,
+                         "sections": dict(sorted(secs.items(), key=lambda kv: -(kv[1] or 0)))}
+        return raw
     cps = ctx.get("top_counterparties") or []
     sec = pd.Series([okved_section(c.get("mainokved_code")) if c.get("mainokved_code") else None for c in cps], dtype=object)
     for side, key in (("buyers", "incoming_amount"), ("suppliers", "outgoing_amount")):

@@ -1,6 +1,7 @@
 """Модульность и прозрачность: реестр признаков, контекст из Account-Service, правки пользователя,
 проверка шаблонов и признаков, карточки по запросу (без LLM и RabbitMQ)."""
 import json
+import uuid
 from datetime import datetime, timezone
 
 import pytest
@@ -79,7 +80,13 @@ def test_role_alias_maps_to_preset():
     assert store.preset_for("непонятно кто").role == "CEO"
 
 
-def test_prepare_builds_cards_on_request(monkeypatch):
+FINISHED_SCHEMA = json.loads((config.ROOT / "tests" / "contracts" / "company.ai-preparation.finished.v1.schema.json").read_text(encoding="utf-8"))
+REQ_ML = json.loads((config.ROOT / "tests" / "contracts" / "company.ai-preparation.requested.with-ml-context.v1.json").read_text(encoding="utf-8"))
+
+
+def test_prepare_answers_by_account_contract(monkeypatch):
+    """Ответ — строго по JSON-схеме Account-Service; повтор запроса — тот же ответ; кэш по смысловому ключу."""
+    import jsonschema
     a = ProcessedArticle(news_id="n-prep", event_id="n-prep", title="Налог для оптовой торговли", url=None,
                          published_at=datetime.now(timezone.utc), source="test", summary="s", importance=4,
                          okved_sections=["G"],
@@ -97,19 +104,38 @@ def test_prepare_builds_cards_on_request(monkeypatch):
         built.append(c.card_id)
         return c
     monkeypatch.setattr(pipeline, "build_card", fake_build)
-    out = service.prepare(AiPreparationRequested(**EVENT))
-    assert out["request_id"] == EVENT["request_id"] and out["profile"]["preset"] == "CFO"
-    assert [c["id"] for c in out["cards"]] == [f"card_n-prep_{UID}"]
-    assert 1 <= out["cards"][0]["rank"] <= 10 and out["cards"][0]["position"] == 1
-    assert [service.points(x) for x in (0.25, 0.81, 1.44, 12.0)] == [1, 4, 7, 10]
-    used = out["cards"][0]["dataUsed"]
-    assert any(r["name"] == "okved_section" and r["value"] == "G" for r in used["companyFeatures"])
-    assert used["rules"] and used["rules"][0]["when"]
-    service.prepare(AiPreparationRequested(**EVENT))            # тот же context_version — карточка не пересобирается
-    assert len(built) == 1
-    service.apply_company_ops(UID, [{"op": "set_company_field", "field": "seasonality", "value": "пик весной"}], by="test")
-    service.prepare(AiPreparationRequested(**EVENT))            # пользователь уточнил данные — карточка устарела
-    assert len(built) == 2
+    body, res = service.prepare(AiPreparationRequested(**EVENT))
+    jsonschema.validate(body, FINISHED_SCHEMA)
+    assert body["event_type"] == "company.ai-preparation.completed" and body["request_id"] == EVENT["request_id"]
+    assert res["card_ids"] == [f"card_n-prep_{UID}"]
+    shown = service.render_result(res, EVENT["requested_by"])
+    assert shown["profile"]["preset"] == "CFO" and 1 <= shown["highlights"][0]["rank"] <= 10
+    used = shown["highlights"][0]["dataUsed"]
+    assert any(r["name"] == "okved_section" and r["value"] == "G" for r in used["companyFeatures"]) and used["rules"][0]["when"]
+    again, _ = service.prepare(AiPreparationRequested(**EVENT))         # повторная доставка того же запроса
+    assert again == body and len(built) == 1
+    ev2 = {**EVENT, "event_id": str(uuid.uuid4()), "request_id": str(uuid.uuid4())}
+    body2, _ = service.prepare(AiPreparationRequested(**ev2))          # новый запрос, тот же смысл — тот же result_id
+    assert body2["result"]["result_id"] == body["result"]["result_id"] and body2["event_id"] != body["event_id"]
+    service.apply_company_ops(UID, [{"op": "set_company_field", "field": "seasonality", "value": "Summer/Spring_Peak"}], by="test")
+    ev3 = {**EVENT, "event_id": str(uuid.uuid4()), "request_id": str(uuid.uuid4())}
+    body3, _ = service.prepare(AiPreparationRequested(**ev3))          # пользователь уточнил данные — новый результат
+    assert body3["result"]["result_id"] != body["result"]["result_id"] and len(built) == 2
+    assert "пик весной и летом" in data.context(UID)[1][f"user:{UID}:seasonality"].text   # код → подпись
+
+
+def test_ml_context_and_excluded_company():
+    import jsonschema
+    raw = data.raw_from_event(REQ_ML["context"])
+    f = features.compute(raw, REQ_ML["company_id"])[0]
+    assert f["is_large"] is True and f["revenue"] == pytest.approx(1580841.0) and f["group_revenue"] == pytest.approx(36887964257.0)
+    assert f["buyers"]["total_rub"] == pytest.approx(3985000.0) and f["buyer_concentration"] is True
+    ex = json.loads(json.dumps(REQ_ML))
+    ex["context"]["ml_context"]["excluded_from_ml"] = True
+    ex["request_id"] = ex["event_id"] = str(uuid.uuid4())
+    body, res = service.prepare(AiPreparationRequested(**ex))
+    jsonschema.validate(body, FINISHED_SCHEMA)
+    assert res is None and body["error"]["code"] == "EXCLUDED_COMPANY"
 
 
 def test_feed_labels_company_news():
@@ -124,3 +150,6 @@ def test_feed_labels_company_news():
     items = {x["id"]: x for x in service.feed(uid, p, "24h")}
     assert items["n-feed"]["status"] == "not_analyzed" and items["n-feed"]["statusLabel"] == "Не анализировалась"
     assert "n-far" not in items and "n-far" in {x["id"] for x in service.feed(uid, p, "24h", scope="all")}
+    assert {x["status"] for x in service.feed(uid, p, "24h", status="not_analyzed")} == {"not_analyzed"}
+    assert service.feed(uid, p, "24h", status="high_risk") == [] or all(
+        x["status"] == "high_risk" for x in service.feed(uid, p, "24h", status="high_risk"))

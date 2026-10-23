@@ -1,0 +1,983 @@
+{
+  "result_id": "49ee50ab-1b38-4b65-9bb1-984af719bc8c",
+  "company_id": "73639047-734d-53e7-9753-8f70e9b7df25",
+  "role": "собственник бизнеса",
+  "context_version": "sha256:6e610242c5c4a96244d9b34fe0dc1d7f21c6b7d83a0e5c5532a177be19eb47ed",
+  "news_revision": "n5:110ad5914b38e090",
+  "pipeline_version": "ml-0.3+d71d9d617518",
+  "generated_at": "2026-10-23T18:23:39.557714+00:00",
+  "reason": null,
+  "selection": {
+    "lookback_hours": 168,
+    "max_news": 5
+  },
+  "profile": {
+    "id": "cdd5d685-a67c-560f-b6ce-d9fe2fa8eeac:73639047-734d-53e7-9753-8f70e9b7df25",
+    "version": 1,
+    "preset": "OWNER"
+  },
+  "highlights": [
+    {
+      "id": "card_443b58e6-834f-4f9e-937e-aed5e5292b4a_73639047-734d-53e7-9753-8f70e9b7df25",
+      "version": 1,
+      "relatedFeedItemId": "443b58e6-834f-4f9e-937e-aed5e5292b4a",
+      "status": "high_risk",
+      "level": "medium",
+      "rank": 6,
+      "rankRaw": 1.123,
+      "position": 1,
+      "publishedAt": "2026-10-23T13:33:00+00:00",
+      "whatHappened": "Совбез РФ констатировал ухудшение финансового положения сектора МСП в 2024–2026 годах на фоне замедления платёжеспособного спроса, роста расходов, дорогого кредитования и роста налоговой и административной нагрузки; доля проблемных кредитов в реальном МСП по итогам 2025 года достигла 17,8%, а число остановивших деятельность предприятий выросло до 939 тысяч.",
+      "summary": "Риск: при ухудшении устойчивости МСП единственный покупатель (доля 100%) может сократить аренду техники, что при текущих поступлениях всего 4 млн ₽ с начала года ставит под вопрос устойчивость денежного потока компании.",
+      "affectedAreas": [
+        "Зависимость от крупного покупателя",
+        "Регуляторная нагрузка"
+      ],
+      "details": {
+        "whatHappenedFull": "Совбез РФ констатировал ухудшение финансового положения сектора МСП в 2024–2026 годах на фоне замедления платёжеспособного спроса, роста расходов, дорогого кредитования и роста налоговой и административной нагрузки; доля проблемных кредитов в реальном МСП по итогам 2025 года достигла 17,8%, а число остановивших деятельность предприятий выросло до 939 тысяч. Совбез заявил, что будет принимать адресные и соразмерные меры реагирования при выявлении рисков для МСП, а ужесточение налогового/административного режима должно сопровождаться компенсирующими мерами поддержки; дата вступления конкретных мер в новости не указана.",
+        "whyImportant": "Спрос доходит до выручки компании через аренду и лизинг строительной техники (ОКВЭД 77.32): 100% поступлений идёт от одного покупателя, поэтому сокращение его закупок на фоне спада в МСП напрямую бьёт по выручке.",
+        "consequences": "Риск: при ухудшении устойчивости МСП единственный покупатель (доля 100%) может сократить аренду техники, что при текущих поступлениях всего 4 млн ₽ с начала года ставит под вопрос устойчивость денежного потока компании. Возможность: заявленная поддержка кооперации МСП с крупным бизнесом, субконтрактация и своевременная оплата поставок могут расширить спрос на аренду техники со стороны малых подрядчиков. Риск: несмотря на мягкую риторику Совбеза, конкретные меры ещё не определены — возможны новые налоговые/административные требования, затрагивающие отрасль (канал high_risk, уровень medium).",
+        "recommendedActions": [
+          "До конца ноября запросить у клиента план загрузки техники и условия договора с единственным покупателем: есть ли долгосрочный контракт и что произойдёт при сокращении его закупок.",
+          "Проверить, не подпадает ли структура компании (малый штат при крупной группе) под критерии дробления, и при сомнениях привлечь юриста по налоговому праву до публикации конкретных мер Совбеза.",
+          "Уточнить у клиента долю выручки, зависящей от подрядчиков-МСП в строительной отрасли Краснодарского края, чтобы оценить чувствительность к спаду в сегменте МСП."
+        ],
+        "bankAssessment": {
+          "opinion": "Аналитики Альфа-Банка (отчёт от 11.09.2026) указывают, что накопленный дефицит бюджета остаётся 5,8 трлн руб., что существенно выше прогнозов, — это ограничивает пространство для масштабных компенсирующих мер поддержки, на которые рассчитывает МСП. По данным Альфа-Банка (отчёт от 07.09.2026), сохраняется повышенный спрос на кредитные ресурсы банков, что согласуется с тезисом Совбеза о высокой стоимости кредитования как факторе давления на бизнес.",
+          "referenceDocument": "ALFA-7M26 (07.09.2026); ALFA-Macro_Insights-Policy_Rate_11Sep (11.09.2026)"
+        },
+        "hypotheses": [
+          "Компания формально относится к крупному бизнесу (выручка группы 36,9 млрд ₽), но её собственная выручка — 2 млн ₽ при штате менее 15 человек, то есть она встроена в цепочки МСП, для которых объявлены адресные меры; регуляторная нагрузка по отрасли оценена как high_risk (уровень medium).",
+          "Заявление Совбеза о недопустимости автоматического распространения мер против дробления на добросовестный малый бизнес и о «без ретроактивного ухудшения условий» снижает регуляторный риск для компании, работающей через лизинговые схемы с малым штатом."
+        ],
+        "reasoningBasis": {
+          "companyFeatures": [
+            "Основной ОКВЭД: 77.32",
+            "Раздел ОКВЭД: N",
+            "Регион: Краснодарский край",
+            "Выручка компании за 2025 год, ₽: 2 млн ₽",
+            "Выручка группы компаний, ₽: 36.9 млрд ₽",
+            "Крупный бизнес (выручка группы > 15 млрд ₽): да",
+            "Численность сотрудников (ФНС): Менее 15",
+            "Есть лизинг: да",
+            "Есть зарплатный проект: да",
+            "Поступления от контрагентов с 1 января: {'total_rub': 3985000.0, 'count': 1, 'top1_share': 1.0, 'known_share': 0, 'sections': {}}",
+            "Выручка зависит от одного покупателя (доля крупнейшего ≥ 40%): да"
+          ],
+          "sourceCitations": [
+            "Альфа-Банк · ALFA-7M26 · с. 2, строки 94–95 · 2026-09-07",
+            "Альфа-Банк · ALFA-Macro_Insights-Policy_Rate_11Sep · с. 1, строки 61–63 · 2026-09-11",
+            "Профиль компании АрендаТех «Дегенада» — Account-Service",
+            "Профиль компании АрендаТех «Дегенада» — Account-Service",
+            "Профиль компании АрендаТех «Дегенада» — Account-Service",
+            "Профиль компании АрендаТех «Дегенада» — Account-Service",
+            "Профиль компании АрендаТех «Дегенада» — Account-Service",
+            "Профиль компании АрендаТех «Дегенада» — Account-Service",
+            "Профиль компании АрендаТех «Дегенада» — Account-Service",
+            "Профиль компании АрендаТех «Дегенада» — Account-Service",
+            "Профиль компании АрендаТех «Дегенада» — Account-Service",
+            "Профиль компании АрендаТех «Дегенада» — Account-Service",
+            "Новость · В Совбезе РФ указали на ухудшение финансового положения сектора МСП",
+            "Новость · В Совбезе РФ указали на ухудшение финансового положения сектора МСП",
+            "Новость · В Совбезе РФ указали на ухудшение финансового положения сектора МСП",
+            "Новость · В Совбезе РФ указали на ухудшение финансового положения сектора МСП",
+            "Новость · В Совбезе РФ указали на ухудшение финансового положения сектора МСП",
+            "Новость · В Совбезе РФ указали на ухудшение финансового положения сектора МСП",
+            "Новость · В Совбезе РФ указали на ухудшение финансового положения сектора МСП"
+          ],
+          "hypotheses": [
+            "Компания формально относится к крупному бизнесу (выручка группы 36,9 млрд ₽), но её собственная выручка — 2 млн ₽ при штате менее 15 человек, то есть она встроена в цепочки МСП, для которых объявлены адресные меры; регуляторная нагрузка по отрасли оценена как high_risk (уровень medium).",
+            "Заявление Совбеза о недопустимости автоматического распространения мер против дробления на добросовестный малый бизнес и о «без ретроактивного ухудшения условий» снижает регуляторный риск для компании, работающей через лизинговые схемы с малым штатом."
+          ],
+          "matchFactors": [
+            "Мера касается отрасли компании",
+            "Крупный бизнес — главный адресат налоговых изменений",
+            "Спрос и инфляция влияют на всех",
+            "Есть зарплатный проект",
+            "Высокая зависимость от одного покупателя"
+          ]
+        },
+        "citations": [
+          {
+            "id": "alfa:ALFA-7M26:p2:s16",
+            "title": "ALFA-7M26",
+            "url": null,
+            "quote": "Это повышает как спрос на кредитные ресурсы банков, так и сохраняет повышенным спрос на труд.",
+            "page": 2,
+            "lines": [
+              94,
+              95
+            ],
+            "publishedAt": "2026-09-07T00:00:00",
+            "isBankAnalytics": true,
+            "kind": "alfa"
+          },
+          {
+            "id": "alfa:ALFA-Macro_Insights-Policy_Rate_11Sep:p1:s20",
+            "title": "ALFA-Macro_Insights-Policy_Rate_11Sep",
+            "url": null,
+            "quote": "Хотя в августе федеральный бюджет сведен с профицитом 0,7 трлн руб., накопленный дефицит бюджета остается 5,8 трлн руб., что существенно выше прогнозов.",
+            "page": 1,
+            "lines": [
+              61,
+              63
+            ],
+            "publishedAt": "2026-09-11T00:00:00",
+            "isBankAnalytics": true,
+            "kind": "alfa"
+          },
+          {
+            "id": "company:73639047-734d-53e7-9753-8f70e9b7df25:buyer_concentration",
+            "title": "Профиль компании АрендаТех «Дегенада» — Account-Service",
+            "url": null,
+            "quote": "Выручка зависит от одного покупателя (доля крупнейшего ≥ 40%): да.",
+            "page": null,
+            "lines": null,
+            "publishedAt": null,
+            "isBankAnalytics": false,
+            "kind": "company"
+          },
+          {
+            "id": "company:73639047-734d-53e7-9753-8f70e9b7df25:buyers",
+            "title": "Профиль компании АрендаТех «Дегенада» — Account-Service",
+            "url": null,
+            "quote": "Поступления от контрагентов с 1 января: 4 млн ₽ от 1 плательщиков; доля крупнейшего — 1.0; отрасль известна для доли 0 суммы; разделы ОКВЭД плательщиков: {}.",
+            "page": null,
+            "lines": null,
+            "publishedAt": null,
+            "isBankAnalytics": false,
+            "kind": "company"
+          },
+          {
+            "id": "company:73639047-734d-53e7-9753-8f70e9b7df25:group_revenue",
+            "title": "Профиль компании АрендаТех «Дегенада» — Account-Service",
+            "url": null,
+            "quote": "Выручка группы group_134413_sb: 36.9 млрд ₽.",
+            "page": null,
+            "lines": null,
+            "publishedAt": null,
+            "isBankAnalytics": false,
+            "kind": "company"
+          },
+          {
+            "id": "company:73639047-734d-53e7-9753-8f70e9b7df25:has_leasing",
+            "title": "Профиль компании АрендаТех «Дегенада» — Account-Service",
+            "url": null,
+            "quote": "Есть лизинг: да.",
+            "page": null,
+            "lines": null,
+            "publishedAt": null,
+            "isBankAnalytics": false,
+            "kind": "company"
+          },
+          {
+            "id": "company:73639047-734d-53e7-9753-8f70e9b7df25:is_large",
+            "title": "Профиль компании АрендаТех «Дегенада» — Account-Service",
+            "url": null,
+            "quote": "Крупный бизнес (выручка группы > 15 млрд ₽): да.",
+            "page": null,
+            "lines": null,
+            "publishedAt": null,
+            "isBankAnalytics": false,
+            "kind": "company"
+          },
+          {
+            "id": "company:73639047-734d-53e7-9753-8f70e9b7df25:okved_code",
+            "title": "Профиль компании АрендаТех «Дегенада» — Account-Service",
+            "url": null,
+            "quote": "Основной ОКВЭД 77.32 — Аренда и лизинг строительных машин и оборудования.",
+            "page": null,
+            "lines": null,
+            "publishedAt": null,
+            "isBankAnalytics": false,
+            "kind": "company"
+          },
+          {
+            "id": "company:73639047-734d-53e7-9753-8f70e9b7df25:okved_section",
+            "title": "Профиль компании АрендаТех «Дегенада» — Account-Service",
+            "url": null,
+            "quote": "Раздел ОКВЭД N — административные услуги.",
+            "page": null,
+            "lines": null,
+            "publishedAt": null,
+            "isBankAnalytics": false,
+            "kind": "company"
+          },
+          {
+            "id": "company:73639047-734d-53e7-9753-8f70e9b7df25:region",
+            "title": "Профиль компании АрендаТех «Дегенада» — Account-Service",
+            "url": null,
+            "quote": "Регион регистрации: Краснодарский край, г. Краснодар.",
+            "page": null,
+            "lines": null,
+            "publishedAt": null,
+            "isBankAnalytics": false,
+            "kind": "company"
+          },
+          {
+            "id": "company:73639047-734d-53e7-9753-8f70e9b7df25:revenue",
+            "title": "Профиль компании АрендаТех «Дегенада» — Account-Service",
+            "url": null,
+            "quote": "Выручка компании за 2025 год: 2 млн ₽.",
+            "page": null,
+            "lines": null,
+            "publishedAt": null,
+            "isBankAnalytics": false,
+            "kind": "company"
+          },
+          {
+            "id": "company:73639047-734d-53e7-9753-8f70e9b7df25:workers",
+            "title": "Профиль компании АрендаТех «Дегенада» — Account-Service",
+            "url": null,
+            "quote": "Численность сотрудников (ФНС): Менее 15.",
+            "page": null,
+            "lines": null,
+            "publishedAt": null,
+            "isBankAnalytics": false,
+            "kind": "company"
+          },
+          {
+            "id": "news:443b58e6-834f-4f9e-937e-aed5e5292b4a:s10",
+            "title": "В Совбезе РФ указали на ухудшение финансового положения сектора МСП",
+            "url": "https://www.interfax.ru/russia/1124588",
+            "quote": "\"Меры противодействия злоупотреблениям должны быть адресными и применяться к компаниям с подтверждёнными признаками искусственного дробления, а не автоматически распространяться на добросовестный микробизнес и малые предприятия\", - сказали в СБ РФ.",
+            "page": null,
+            "lines": [
+              12,
+              12
+            ],
+            "publishedAt": "2026-10-23T13:33:00+00:00",
+            "isBankAnalytics": false,
+            "kind": "news"
+          },
+          {
+            "id": "news:443b58e6-834f-4f9e-937e-aed5e5292b4a:s11",
+            "title": "В Совбезе РФ указали на ухудшение финансового положения сектора МСП",
+            "url": "https://www.interfax.ru/russia/1124588",
+            "quote": "По данным пресс-службы, необходимо развивать кооперацию с крупным бизнесом, сокращать кассовые разрывы малого и среднего предпринимательства за счёт своевременной оплаты поставок и выполненных работ, прозрачных договорных условий, а также расширения программ локализации, субконтрактации и технологического партнёрства.",
+            "page": null,
+            "lines": [
+              14,
+              14
+            ],
+            "publishedAt": "2026-10-23T13:33:00+00:00",
+            "isBankAnalytics": false,
+            "kind": "news"
+          },
+          {
+            "id": "news:443b58e6-834f-4f9e-937e-aed5e5292b4a:s12",
+            "title": "В Совбезе РФ указали на ухудшение финансового положения сектора МСП",
+            "url": "https://www.interfax.ru/russia/1124588",
+            "quote": "\"При дальнейшей настройке государственного регулирования в данной сфере аппарат Совета Безопасности Российской Федерации исходит из того, что налоговые и административные изменения должны вводиться на основе долгосрочной политики, с достаточным переходным периодом, понятными критериями и без ретроактивного ухудшения условий ведения бизнеса\", - отмечается в сообщении СБ РФ.",
+            "page": null,
+            "lines": [
+              16,
+              16
+            ],
+            "publishedAt": "2026-10-23T13:33:00+00:00",
+            "isBankAnalytics": false,
+            "kind": "news"
+          },
+          {
+            "id": "news:443b58e6-834f-4f9e-937e-aed5e5292b4a:s5",
+            "title": "В Совбезе РФ указали на ухудшение финансового положения сектора МСП",
+            "url": "https://www.interfax.ru/russia/1124588",
+            "quote": "\"При выявлении рисков ухудшения устойчивости сектора МСП и новых вызовов в данной сфере Советом Безопасности Российской Федерации будут приниматься адресные и соразмерные меры реагирования\", - говорится в сообщении.",
+            "page": null,
+            "lines": [
+              4,
+              4
+            ],
+            "publishedAt": "2026-10-23T13:33:00+00:00",
+            "isBankAnalytics": false,
+            "kind": "news"
+          },
+          {
+            "id": "news:443b58e6-834f-4f9e-937e-aed5e5292b4a:s6",
+            "title": "В Совбезе РФ указали на ухудшение финансового положения сектора МСП",
+            "url": "https://www.interfax.ru/russia/1124588",
+            "quote": "\"Имеет место ухудшение финансового положения предприятий в 2024-2026 годах на фоне замедления платёжеспособного спроса, роста производственных и операционных расходов, высокой стоимости кредитования, а также увеличения налоговой и административной нагрузки\", - сообщили в пресс-службе.",
+            "page": null,
+            "lines": [
+              6,
+              6
+            ],
+            "publishedAt": "2026-10-23T13:33:00+00:00",
+            "isBankAnalytics": false,
+            "kind": "news"
+          },
+          {
+            "id": "news:443b58e6-834f-4f9e-937e-aed5e5292b4a:s7",
+            "title": "В Совбезе РФ указали на ухудшение финансового положения сектора МСП",
+            "url": "https://www.interfax.ru/russia/1124588",
+            "quote": "По ее информации, доля проблемных кредитов в сегменте реального МСП по итогам 2025 года достигла 17,8%, а число остановки деятельности предприятий малого и среднего бизнеса выросло до 939 тысяч.",
+            "page": null,
+            "lines": [
+              8,
+              8
+            ],
+            "publishedAt": "2026-10-23T13:33:00+00:00",
+            "isBankAnalytics": false,
+            "kind": "news"
+          },
+          {
+            "id": "news:443b58e6-834f-4f9e-937e-aed5e5292b4a:s8",
+            "title": "В Совбезе РФ указали на ухудшение финансового положения сектора МСП",
+            "url": "https://www.interfax.ru/russia/1124588",
+            "quote": "\"Ужесточение налогового или административного режима должно сопровождаться компенсирующими мерами поддержки: расширением доступа к льготному финансированию, государственным и корпоративным закупкам, упрощением отчётности и развитием цифровых сервисов\", - сообщили в пресс-службе.",
+            "page": null,
+            "lines": [
+              10,
+              10
+            ],
+            "publishedAt": "2026-10-23T13:33:00+00:00",
+            "isBankAnalytics": false,
+            "kind": "news"
+          }
+        ]
+      },
+      "dataUsed": {
+        "companyFeatures": [
+          {
+            "name": "company_name",
+            "title": "Название",
+            "value": "АрендаТех «Дегенада»",
+            "origin": "account",
+            "sourceId": "company:73639047-734d-53e7-9753-8f70e9b7df25:company_name",
+            "formula": "r.name",
+            "fromFields": [
+              "name"
+            ],
+            "note": null,
+            "author": "team",
+            "usedInCard": false
+          },
+          {
+            "name": "okved_code",
+            "title": "Основной ОКВЭД",
+            "value": "77.32",
+            "origin": "account",
+            "sourceId": "company:73639047-734d-53e7-9753-8f70e9b7df25:okved_code",
+            "formula": "r.mainokved_code",
+            "fromFields": [
+              "mainokved_code",
+              "mainokved_name"
+            ],
+            "note": null,
+            "author": "team",
+            "usedInCard": true
+          },
+          {
+            "name": "okved_name",
+            "title": "Название основного ОКВЭД",
+            "value": "Аренда и лизинг строительных машин и оборудования",
+            "origin": "account",
+            "sourceId": "company:73639047-734d-53e7-9753-8f70e9b7df25:okved_name",
+            "formula": "r.mainokved_name",
+            "fromFields": [
+              "mainokved_name"
+            ],
+            "note": null,
+            "author": "team",
+            "usedInCard": false
+          },
+          {
+            "name": "okved_section",
+            "title": "Раздел ОКВЭД",
+            "value": "N",
+            "origin": "account",
+            "sourceId": "company:73639047-734d-53e7-9753-8f70e9b7df25:okved_section",
+            "formula": "okved_section(r.mainokved_code)",
+            "fromFields": [
+              "mainokved_code"
+            ],
+            "note": null,
+            "author": "team",
+            "usedInCard": true
+          },
+          {
+            "name": "region",
+            "title": "Регион",
+            "value": "Краснодарский край",
+            "origin": "account",
+            "sourceId": "company:73639047-734d-53e7-9753-8f70e9b7df25:region",
+            "formula": "r.region",
+            "fromFields": [
+              "region",
+              "city"
+            ],
+            "note": null,
+            "author": "team",
+            "usedInCard": true
+          },
+          {
+            "name": "revenue",
+            "title": "Выручка компании за 2025 год, ₽",
+            "value": 1580841.0,
+            "origin": "account",
+            "sourceId": "company:73639047-734d-53e7-9753-8f70e9b7df25:revenue",
+            "formula": "r.revenue_company",
+            "fromFields": [
+              "revenue_company"
+            ],
+            "note": null,
+            "author": "team",
+            "usedInCard": true
+          },
+          {
+            "name": "group_revenue",
+            "title": "Выручка группы компаний, ₽",
+            "value": 36887964257.0,
+            "origin": "account",
+            "sourceId": "company:73639047-734d-53e7-9753-8f70e9b7df25:group_revenue",
+            "formula": "r.group_revenue",
+            "fromFields": [
+              "group_id",
+              "revenue_company"
+            ],
+            "note": null,
+            "author": "team",
+            "usedInCard": true
+          },
+          {
+            "name": "is_large",
+            "title": "Крупный бизнес (выручка группы > 15 млрд ₽)",
+            "value": true,
+            "origin": "account",
+            "sourceId": "company:73639047-734d-53e7-9753-8f70e9b7df25:is_large",
+            "formula": "r.is_large if r.is_large is not None else num(f.group_revenue or f.revenue) > 15e9",
+            "fromFields": [
+              "group_revenue",
+              "revenue_company"
+            ],
+            "note": null,
+            "author": "team",
+            "usedInCard": true
+          },
+          {
+            "name": "client_type",
+            "title": "Статус клиента банка",
+            "value": "CLIENT",
+            "origin": "account",
+            "sourceId": "company:73639047-734d-53e7-9753-8f70e9b7df25:client_type",
+            "formula": "r.cl_type",
+            "fromFields": [
+              "cl_type"
+            ],
+            "note": null,
+            "author": "team",
+            "usedInCard": false
+          },
+          {
+            "name": "workers",
+            "title": "Численность сотрудников (ФНС)",
+            "value": "Менее 15",
+            "origin": "account",
+            "sourceId": "company:73639047-734d-53e7-9753-8f70e9b7df25:workers",
+            "formula": "r.amount_workers_fns_gradation",
+            "fromFields": [
+              "amount_workers_fns_gradation"
+            ],
+            "note": null,
+            "author": "team",
+            "usedInCard": true
+          },
+          {
+            "name": "age",
+            "title": "Возраст компании, лет",
+            "value": "4-7",
+            "origin": "account",
+            "sourceId": "company:73639047-734d-53e7-9753-8f70e9b7df25:age",
+            "formula": "r.company_age_years_gradation",
+            "fromFields": [
+              "company_age_years_gradation"
+            ],
+            "note": null,
+            "author": "team",
+            "usedInCard": false
+          },
+          {
+            "name": "stage",
+            "title": "Стадия развития",
+            "value": "Оптимизация",
+            "origin": "account",
+            "sourceId": "company:73639047-734d-53e7-9753-8f70e9b7df25:stage",
+            "formula": "r.eco_mark_label",
+            "fromFields": [
+              "eco_mark_label"
+            ],
+            "note": null,
+            "author": "team",
+            "usedInCard": false
+          },
+          {
+            "name": "ownership",
+            "title": "Форма собственности",
+            "value": "ЧАСТНАЯ СОБСТВЕННОСТЬ",
+            "origin": "account",
+            "sourceId": "company:73639047-734d-53e7-9753-8f70e9b7df25:ownership",
+            "formula": "r.okfs_name",
+            "fromFields": [
+              "okfs_name"
+            ],
+            "note": null,
+            "author": "team",
+            "usedInCard": false
+          },
+          {
+            "name": "negative_mark",
+            "title": "Негативная отметка",
+            "value": false,
+            "origin": "account",
+            "sourceId": "company:73639047-734d-53e7-9753-8f70e9b7df25:negative_mark",
+            "formula": "bool(r.negativemark)",
+            "fromFields": [
+              "negativemark"
+            ],
+            "note": null,
+            "author": "team",
+            "usedInCard": false
+          },
+          {
+            "name": "has_rko",
+            "title": "Есть РКО в Альфа-Банке",
+            "value": true,
+            "origin": "account",
+            "sourceId": "company:73639047-734d-53e7-9753-8f70e9b7df25:has_rko",
+            "formula": "bool(r.cl_product_rko_mark)",
+            "fromFields": [
+              "cl_product_rko_mark"
+            ],
+            "note": null,
+            "author": "team",
+            "usedInCard": false
+          },
+          {
+            "name": "has_guarantee",
+            "title": "Есть банковские гарантии",
+            "value": false,
+            "origin": "account",
+            "sourceId": "company:73639047-734d-53e7-9753-8f70e9b7df25:has_guarantee",
+            "formula": "bool(r.cl_product_gar_mark)",
+            "fromFields": [
+              "cl_product_gar_mark"
+            ],
+            "note": null,
+            "author": "team",
+            "usedInCard": false
+          },
+          {
+            "name": "has_credit",
+            "title": "Есть кредит",
+            "value": false,
+            "origin": "account",
+            "sourceId": "company:73639047-734d-53e7-9753-8f70e9b7df25:has_credit",
+            "formula": "bool(r.cl_product_loa_mark)",
+            "fromFields": [
+              "cl_product_loa_mark"
+            ],
+            "note": null,
+            "author": "team",
+            "usedInCard": false
+          },
+          {
+            "name": "has_leasing",
+            "title": "Есть лизинг",
+            "value": true,
+            "origin": "account",
+            "sourceId": "company:73639047-734d-53e7-9753-8f70e9b7df25:has_leasing",
+            "formula": "bool(r.cl_product_lea_mark)",
+            "fromFields": [
+              "cl_product_lea_mark"
+            ],
+            "note": null,
+            "author": "team",
+            "usedInCard": true
+          },
+          {
+            "name": "has_deposit",
+            "title": "Есть депозит",
+            "value": false,
+            "origin": "account",
+            "sourceId": "company:73639047-734d-53e7-9753-8f70e9b7df25:has_deposit",
+            "formula": "bool(r.cl_product_dep_mark)",
+            "fromFields": [
+              "cl_product_dep_mark"
+            ],
+            "note": null,
+            "author": "team",
+            "usedInCard": false
+          },
+          {
+            "name": "has_payroll",
+            "title": "Есть зарплатный проект",
+            "value": true,
+            "origin": "account",
+            "sourceId": "company:73639047-734d-53e7-9753-8f70e9b7df25:has_payroll",
+            "formula": "bool(r.cl_product_zpp_mark)",
+            "fromFields": [
+              "cl_product_zpp_mark"
+            ],
+            "note": null,
+            "author": "team",
+            "usedInCard": true
+          },
+          {
+            "name": "has_factoring",
+            "title": "Есть факторинг",
+            "value": false,
+            "origin": "account",
+            "sourceId": "company:73639047-734d-53e7-9753-8f70e9b7df25:has_factoring",
+            "formula": "bool(r.factoring_mark)",
+            "fromFields": [
+              "factoring_mark"
+            ],
+            "note": null,
+            "author": "team",
+            "usedInCard": false
+          },
+          {
+            "name": "has_foreign_trade",
+            "title": "Ведёт внешнеэкономическую деятельность (ФТС)",
+            "value": false,
+            "origin": "account",
+            "sourceId": "company:73639047-734d-53e7-9753-8f70e9b7df25:has_foreign_trade",
+            "formula": "bool(r.fts_flag) or len(r.fts_countries or []) > 0",
+            "fromFields": [
+              "fts_flag",
+              "fts_country_name"
+            ],
+            "note": null,
+            "author": "team",
+            "usedInCard": false
+          },
+          {
+            "name": "fts_countries",
+            "title": "Страны ВЭД",
+            "value": [],
+            "origin": "account",
+            "sourceId": "company:73639047-734d-53e7-9753-8f70e9b7df25:fts_countries",
+            "formula": "r.fts_countries or []",
+            "fromFields": [
+              "fts_country_name"
+            ],
+            "note": null,
+            "author": "team",
+            "usedInCard": false
+          },
+          {
+            "name": "buyers",
+            "title": "Поступления от контрагентов с 1 января",
+            "value": {
+              "total_rub": 3985000.0,
+              "count": 1,
+              "top1_share": 1.0,
+              "known_share": 0,
+              "sections": {}
+            },
+            "origin": "account",
+            "sourceId": "company:73639047-734d-53e7-9753-8f70e9b7df25:buyers",
+            "formula": "r.buyers",
+            "fromFields": [
+              "payments"
+            ],
+            "note": null,
+            "author": "team",
+            "usedInCard": true
+          },
+          {
+            "name": "suppliers",
+            "title": "Платежи контрагентам с 1 января",
+            "value": {
+              "total_rub": 22000.0,
+              "count": 1,
+              "top1_share": 1.0,
+              "known_share": 0,
+              "sections": {}
+            },
+            "origin": "account",
+            "sourceId": "company:73639047-734d-53e7-9753-8f70e9b7df25:suppliers",
+            "formula": "r.suppliers",
+            "fromFields": [
+              "payments"
+            ],
+            "note": null,
+            "author": "team",
+            "usedInCard": false
+          },
+          {
+            "name": "buyer_concentration",
+            "title": "Выручка зависит от одного покупателя (доля крупнейшего ≥ 40%)",
+            "value": true,
+            "origin": "account",
+            "sourceId": "company:73639047-734d-53e7-9753-8f70e9b7df25:buyer_concentration",
+            "formula": "num(f.buyers.top1_share) >= 0.4",
+            "fromFields": [
+              "payments"
+            ],
+            "note": null,
+            "author": "team",
+            "usedInCard": true
+          },
+          {
+            "name": "supplier_concentration",
+            "title": "Закупки зависят от одного поставщика (доля крупнейшего ≥ 40%)",
+            "value": true,
+            "origin": "account",
+            "sourceId": "company:73639047-734d-53e7-9753-8f70e9b7df25:supplier_concentration",
+            "formula": "num(f.suppliers.top1_share) >= 0.4",
+            "fromFields": [
+              "payments"
+            ],
+            "note": null,
+            "author": "team",
+            "usedInCard": false
+          },
+          {
+            "name": "tax_regime",
+            "title": "Налоговый режим",
+            "value": null,
+            "origin": "account",
+            "sourceId": "company:73639047-734d-53e7-9753-8f70e9b7df25:tax_regime",
+            "formula": "r.tax_regime",
+            "fromFields": [
+              "tax_regime"
+            ],
+            "note": null,
+            "author": "team",
+            "usedInCard": false
+          },
+          {
+            "name": "sales_model",
+            "title": "Модель продаж",
+            "value": null,
+            "origin": "account",
+            "sourceId": "company:73639047-734d-53e7-9753-8f70e9b7df25:sales_model",
+            "formula": "r.sales_model",
+            "fromFields": [
+              "sales_model"
+            ],
+            "note": null,
+            "author": "team",
+            "usedInCard": false
+          },
+          {
+            "name": "primary_sales_channel",
+            "title": "Основной канал продаж",
+            "value": null,
+            "origin": "account",
+            "sourceId": "company:73639047-734d-53e7-9753-8f70e9b7df25:primary_sales_channel",
+            "formula": "r.primary_sales_channel",
+            "fromFields": [
+              "primary_sales_channel"
+            ],
+            "note": null,
+            "author": "team",
+            "usedInCard": false
+          },
+          {
+            "name": "key_vulnerability",
+            "title": "Главная уязвимость бизнеса",
+            "value": null,
+            "origin": "account",
+            "sourceId": "company:73639047-734d-53e7-9753-8f70e9b7df25:key_vulnerability",
+            "formula": "r.key_vulnerability",
+            "fromFields": [
+              "key_vulnerability"
+            ],
+            "note": null,
+            "author": "team",
+            "usedInCard": false
+          },
+          {
+            "name": "seasonality",
+            "title": "Сезонность",
+            "value": null,
+            "origin": "account",
+            "sourceId": "company:73639047-734d-53e7-9753-8f70e9b7df25:seasonality",
+            "formula": "r.seasonality",
+            "fromFields": [
+              "seasonality"
+            ],
+            "note": null,
+            "author": "team",
+            "usedInCard": false
+          },
+          {
+            "name": "ceo_goal",
+            "title": "Цель руководителя",
+            "value": null,
+            "origin": "account",
+            "sourceId": "company:73639047-734d-53e7-9753-8f70e9b7df25:ceo_goal",
+            "formula": "r.ceo_goal",
+            "fromFields": [
+              "ceo_goal"
+            ],
+            "note": null,
+            "author": "team",
+            "usedInCard": false
+          },
+          {
+            "name": "user_notes",
+            "title": "Уточнения пользователя о компании",
+            "value": [],
+            "origin": "account",
+            "sourceId": "company:73639047-734d-53e7-9753-8f70e9b7df25:user_notes",
+            "formula": "[]",
+            "fromFields": [],
+            "note": null,
+            "author": "team",
+            "usedInCard": false
+          }
+        ],
+        "eventTable": [
+          {
+            "template_id": "regulation",
+            "name": "measure",
+            "value": null,
+            "quote": null,
+            "source_ids": []
+          },
+          {
+            "template_id": "regulation",
+            "name": "effective_date",
+            "value": null,
+            "quote": null,
+            "source_ids": []
+          },
+          {
+            "template_id": "regulation",
+            "name": "burden",
+            "value": "more",
+            "quote": "\"Имеет место ухудшение финансового положения предприятий в 2024-2026 годах на фоне замедления платёжеспособного спроса, роста производственных и операционных расходов, высокой стоимости кредитования, а также увеличения налоговой и административной нагрузки\"",
+            "source_ids": [
+              "news:443b58e6-834f-4f9e-937e-aed5e5292b4a:s6"
+            ]
+          },
+          {
+            "template_id": "regulation",
+            "name": "sectors",
+            "value": null,
+            "quote": null,
+            "source_ids": []
+          },
+          {
+            "template_id": "demand",
+            "name": "demand_move",
+            "value": "down",
+            "quote": "\"замедления платёжеспособного спроса\"",
+            "source_ids": [
+              "news:443b58e6-834f-4f9e-937e-aed5e5292b4a:s6"
+            ]
+          },
+          {
+            "template_id": "demand",
+            "name": "inflation_move",
+            "value": null,
+            "quote": null,
+            "source_ids": []
+          },
+          {
+            "template_id": "demand",
+            "name": "sectors",
+            "value": "МСП",
+            "quote": "\"предприятий в 2024-2026 годах\"",
+            "source_ids": [
+              "news:443b58e6-834f-4f9e-937e-aed5e5292b4a:s6"
+            ]
+          }
+        ],
+        "rules": [
+          {
+            "template": "regulation",
+            "channel": "Регуляторная нагрузка",
+            "status": "high_risk",
+            "level": "medium",
+            "because": "Мера касается отрасли компании и увеличивает нагрузку",
+            "when": "t.burden == 'more' and a.okved_hit",
+            "inputs": {
+              "a.okved_hit": true,
+              "t.burden": "more"
+            }
+          },
+          {
+            "template": "demand",
+            "channel": "Зависимость от крупного покупателя",
+            "status": "high_risk",
+            "level": "medium",
+            "because": "Больше 40% поступлений — от одного плательщика; при спаде его закупки могут сократиться",
+            "when": "c.buyer_concentration and t.demand_move == 'down'",
+            "inputs": {
+              "c.buyer_concentration": true,
+              "t.demand_move": "down"
+            }
+          }
+        ],
+        "matchFactors": [
+          {
+            "why": "Мера касается отрасли компании",
+            "weight": 0.4,
+            "sourceIds": [
+              "company:73639047-734d-53e7-9753-8f70e9b7df25:okved_section"
+            ]
+          },
+          {
+            "why": "Крупный бизнес — главный адресат налоговых изменений",
+            "weight": 0.08,
+            "sourceIds": [
+              "company:73639047-734d-53e7-9753-8f70e9b7df25:is_large"
+            ]
+          },
+          {
+            "why": "Спрос и инфляция влияют на всех",
+            "weight": 0.09,
+            "sourceIds": []
+          },
+          {
+            "why": "Есть зарплатный проект",
+            "weight": 0.06,
+            "sourceIds": [
+              "company:73639047-734d-53e7-9753-8f70e9b7df25:has_payroll"
+            ]
+          },
+          {
+            "why": "Высокая зависимость от одного покупателя",
+            "weight": 0.09,
+            "sourceIds": [
+              "company:73639047-734d-53e7-9753-8f70e9b7df25:buyer_concentration"
+            ]
+          }
+        ],
+        "templates": [
+          "demand",
+          "regulation"
+        ],
+        "profile": {
+          "id": "cdd5d685-a67c-560f-b6ce-d9fe2fa8eeac:73639047-734d-53e7-9753-8f70e9b7df25",
+          "version": 1,
+          "weights": {
+            "regulation": 1.3,
+            "fx_trade": 1.2
+          },
+          "focus": [],
+          "muted": [],
+          "minLevel": "medium"
+        },
+        "contextVersion": "sha256:6e610242c5c4a96244d9b34fe0dc1d7f21c6b7d83a0e5c5532a177be19eb47ed",
+        "cardVersion": 1,
+        "instruction": null
+      },
+      "blocksOrder": [
+        "what_happened",
+        "why_important",
+        "consequences",
+        "bank_view",
+        "actions"
+      ],
+      "disclaimer": "Материал носит информационный характер и не является индивидуальной инвестиционной рекомендацией. Выводы, помеченные «AI» или «гипотеза», сформированы моделью и не являются официальной позицией Альфа-Банка.",
+      "card": "… полная карточка: GET /v1/cards/card_443b58e6-834f-4f9e-937e-aed5e5292b4a_73639047-734d-53e7-9753-8f70e9b7df25"
+    },
+    "… ещё 4 карточек"
+  ],
+  "disclaimer": "Материал носит информационный характер и не является индивидуальной инвестиционной рекомендацией. Выводы, помеченные «AI» или «гипотеза», сформированы моделью и не являются официальной позицией Альфа-Банка."
+}

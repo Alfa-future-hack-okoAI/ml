@@ -7,6 +7,7 @@
 # text — как признак показывается пользователю и модели (Jinja2: v — значение, r — сырые поля).
 # Это предложение-источник: на него ссылаются правила и карточка, его цитирует модель.
 # prompt: false — признак есть в таблице для пользователя и в правилах, но не в промпте модели.
+# labels — подписи кодов (коды business_profile из Account-Service: USN → «упрощённая (УСН)»).
 # editable: false — пользователь не может переписать значение из чата (идентификаторы, расчёты по платежам).
 # Добавить признак: дописать блок сюда или в отдельный файл features/*.yaml; через чат — операция add_feature.
 
@@ -47,14 +48,14 @@
   text: "Регион регистрации: {{ v }}, {{ r.city }}"
 
 - name: revenue
-  title: Выручка компании за 2025 год, ₽
+  title: Выручка компании за 2025 год
   type: number
   expr: r.revenue_company
   from: [revenue_company]
   text: "Выручка компании за 2025 год: {{ rub(v) }}"
 
 - name: group_revenue
-  title: Выручка группы компаний, ₽
+  title: Выручка группы компаний
   type: number
   expr: r.group_revenue
   from: [group_id, revenue_company]
@@ -64,7 +65,7 @@
 - name: is_large
   title: Крупный бизнес (выручка группы > 15 млрд ₽)
   type: bool
-  expr: "num(f.group_revenue or f.revenue) > 15e9"
+  expr: "r.is_large if r.is_large is not None else num(f.group_revenue or f.revenue) > 15e9"   # is_large — из ml_context Account-Service
   from: [group_revenue, revenue_company]
   editable: false
 
@@ -201,36 +202,42 @@
   type: text
   expr: r.tax_regime
   from: [tax_regime]
+  labels: {OSNO: общая система (ОСНО), USN: упрощённая (УСН), ESXH: ЕСХН, PSN: патентная (ПСН), NPD: налог на проф. доход (НПД), AUSN: автоматизированная УСН}
 
 - name: sales_model
   title: Модель продаж
   type: text
   expr: r.sales_model
   from: [sales_model]
+  labels: {B2B: продажи бизнесу (B2B), B2C: продажи физлицам (B2C), B2G: продажи госзаказчикам (B2G)}
 
 - name: primary_sales_channel
   title: Основной канал продаж
   type: text
   expr: r.primary_sales_channel
   from: [primary_sales_channel]
+  labels: {marketplace: маркетплейс}
 
 - name: key_vulnerability
   title: Главная уязвимость бизнеса
   type: text
   expr: r.key_vulnerability
   from: [key_vulnerability]
+  labels: {Import_Exchange_Rate: зависимость от импорта и курса, High_Reliance_Loans_Leasing: высокая зависимость от кредитов и лизинга}
 
 - name: seasonality
   title: Сезонность
   type: text
   expr: r.seasonality
   from: [seasonality]
+  labels: {Steady_Year: равномерно в течение года, Summer/Spring_Peak: пик весной и летом, Winter/Autumn_Peak: пик осенью и зимой}
 
 - name: ceo_goal
   title: Цель руководителя
   type: text
   expr: r.ceo_goal
   from: [ceo_goal]
+  labels: {Aggressive_Growth_Scaling: активный рост и масштабирование, Maintaining_Market_Position_Cost_Optimization: удержание позиций и оптимизация затрат, Achieving_Profitability_Resolving_Cash_Flow_Issues: выход на прибыльность и решение проблем с денежным потоком}
 
 - name: user_notes
   title: Уточнения пользователя о компании

@@ -7,7 +7,8 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 
 import uvicorn
-from fastapi import Body, FastAPI, HTTPException
+from fastapi import Body, FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from alfa_ml import data, features, llm, service, store
@@ -28,12 +29,20 @@ async def lifespan(app):
         task.cancel()
 
 
-app = FastAPI(title="Альфа Око — ML-сервис", version="0.1", lifespan=lifespan,
-              description="Разбор новостей, карточки «профиль × событие», чат. Форматы — docs/PIPELINE.md")
+app = FastAPI(title="Альфа Око — ML-сервис", version="0.3", lifespan=lifespan,
+              description="Как подключиться — docs/INTEGRATION.md. Как устроено внутри — docs/PIPELINE.md")
 
 
-def _profile(profile_id: str | None, role: str, company_id: str):
-    return store.profile(profile_id or f"{company_id}:{role}", role)
+@app.exception_handler(KeyError)
+def _no_company(request: Request, e: KeyError):
+    """Компании нет ни в контексте от Account-Service, ни в CSV организаторов."""
+    return JSONResponse(status_code=404, content={"detail": f"Нет данных о компании {e}: Account-Service ещё не присылал "
+                                                            "company.ai-preparation.requested по ней (POST /companies/{id}/ai-preparations)"})
+
+
+def _profile(profile_id: str | None, role: str, company_id: str, user_id: str | None = None):
+    """Профиль показа: у пользователя Account — «<userId>:<companyId>», как в событии подготовки."""
+    return store.profile(profile_id or (f"{user_id}:{company_id}" if user_id else f"{company_id}:{role}"), role)
 
 
 @app.get("/health")
@@ -69,13 +78,14 @@ def get_news(news_id: str):
                      "scope=all — все разобранные новости за период. period: 24h, 3d, 7d, 30d. "
                      "status=not_analyzed — новость подходит компании, но карточку ещё не строили; cardId=null. "
                      "Полная карточка — GET /v1/cards/{cardId}.")
-def feed(company_id: str, role: str = "CEO", profile_id: str | None = None, period: str = "24h", scope: str = "company"):
-    return service.feed(company_id, _profile(profile_id, role, company_id), period, scope)
+def feed(company_id: str, role: str = "CEO", user_id: str | None = None, profile_id: str | None = None, period: str = "24h",
+         scope: str = "company", status: str = "all", sort_by: str = "rank"):
+    return service.feed(company_id, _profile(profile_id, role, company_id, user_id), period, scope, status, sort_by)
 
 
 @app.get("/v1/summary", summary="Сводка: счётчики и карточки «самое важное» (форма GET /api/news/summary)")
-def summary(company_id: str, role: str = "CEO", profile_id: str | None = None, period: str = "24h"):
-    return service.summary(company_id, _profile(profile_id, role, company_id), period)
+def summary(company_id: str, role: str = "CEO", user_id: str | None = None, profile_id: str | None = None, period: str = "24h"):
+    return service.summary(company_id, _profile(profile_id, role, company_id, user_id), period)
 
 
 @app.get("/v1/cards/{card_id}", summary="Полная карточка: утверждения, источники до строки, каналы, трассировка")
@@ -111,22 +121,55 @@ def rebuild(card_id: str, instruction: str | None = Body(None, embed=True)):
         _404()
 
 
-@app.post("/v1/prepare", summary="То же, что событие company.ai-preparation.requested: карточки под компанию и роль")
+@app.post("/v1/prepare", summary="То же, что событие company.ai-preparation.requested, синхронно: ответное событие + результат",
+          description="event — ровно то, что ушло бы в company.ai-preparation.completed/failed; result — как GET /v1/results/{result_id}.")
 def prepare(ev: AiPreparationRequested):
-    return service.prepare(ev)
+    body, res = service.prepare(ev)
+    return {"event": body, "result": service.render_result(res, ev.requested_by) if res else None}
+
+
+@app.get("/v1/results/{result_id}", summary="Результат подготовки по result_id из completed: карточки под профиль пользователя",
+         description="userId — requested_by из запроса подготовки: карточки ранжируются под его профиль показа. "
+                     "Доступ пользователя к компании ML не проверяет — это делает шлюз/Account (JWT).")
+def result(result_id: str, userId: str | None = None):
+    res = store.result(result_id) or _404()
+    return service.render_result(res, userId)
 
 
 class ChatIn(BaseModel):
     companyId: str
     message: str
     role: str = "CEO"
+    userId: str | None = None
     profileId: str | None = None
     contextCardId: str | None = None
+    contextFeedItemId: str | None = None   # id новости из ленты (как во front-api.md); карточка ищется по паре новость × компания
 
 
-@app.post("/v1/chat", summary="Чат: вопрос с цитатами или изменение настроек профиля (форма POST /api/ai/chat)")
+@app.post("/v1/chat", summary="Чат: вопрос с цитатами, изменение профиля, данных компании, карточки, шаблонов (форма POST /api/ai/chat)")
 def chat(m: ChatIn):
-    return service.chat(m.companyId, _profile(m.profileId, m.role, m.companyId), m.message, m.contextCardId)
+    card_id = m.contextCardId or (f"card_{m.contextFeedItemId}_{m.companyId}" if m.contextFeedItemId else None)
+    if card_id and not store.card(card_id):
+        card_id = None
+    out = service.chat(m.companyId, _profile(m.profileId, m.role, m.companyId, m.userId), m.message, card_id)
+    return service.chat_front(out)
+
+
+# ── пути и параметры в форме front-api.md и репозитория frontend (camelCase) ──
+@app.get("/api/news/feed", summary="= GET /v1/feed в форме front-api.md: companyId, period, status, sortBy")
+def front_feed(companyId: str, period: str = "24h", status: str = "all", sortBy: str = "rank", role: str = "CEO",
+               userId: str | None = None, scope: str = "company"):
+    return feed(companyId, role, userId, None, period, scope, status, sortBy)
+
+
+@app.get("/api/news/summary", summary="= GET /v1/summary в форме front-api.md")
+def front_summary(companyId: str, period: str = "24h", role: str = "CEO", userId: str | None = None):
+    return summary(companyId, role, userId, None, period)
+
+
+@app.post("/api/ai/chat", summary="= POST /v1/chat в форме front-api.md")
+def front_chat(m: ChatIn):
+    return chat(m)
 
 
 @app.get("/v1/profiles/presets")

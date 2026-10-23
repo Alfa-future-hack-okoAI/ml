@@ -32,6 +32,7 @@ class Feature(BaseModel):
     text: str = ""
     editable: bool = True
     prompt: bool = True
+    labels: dict[str, str] = {}   # код → подпись для человека и модели (USN → «упрощённая (УСН)»)
     scope: list[str] = []         # пусто — для всех компаний; иначе только для перечисленных company_id
     author: str = "team"
     version: int = 1
@@ -107,8 +108,9 @@ def compute(raw: dict, uid: str, overrides: list[dict] | None = None) -> tuple[d
         f[ft.name] = v
         org = "user" if o is not None else origin
         sid = f"{'user' if o is not None else 'company'}:{uid}:{ft.name}"
+        shown = ft.labels.get(v, v) if isinstance(v, str) else v
         try:
-            text = _env.from_string(ft.text).render(v=v, r=raw) if ft.text and v not in (None, [], "") else f"{ft.title}: {_fmt(v)}"
+            text = _env.from_string(ft.text).render(v=shown, r=raw) if ft.text and v not in (None, [], "") else f"{ft.title}: {_fmt(shown)}"
         except Exception:
             text = f"{ft.title}: {_fmt(v)}"
         if o is not None:

@@ -5,6 +5,7 @@ services:
     env_file: .env
     environment:
       RABBITMQ_URL: ${RABBITMQ_DOCKER_URL:-amqp://news:news_local@host.docker.internal:25672/news}
+      ACCOUNT_RABBITMQ_URL: ${ACCOUNT_RABBITMQ_DOCKER_URL:-amqp://account:demo-account-rabbit-password@host.docker.internal:25674/account}
       DATA_DIR: /data
       STATE_DIR: /state
       COMPANY_NAMES_CSV: /data/companies_names.csv   # необязательно: синтетические названия от команды

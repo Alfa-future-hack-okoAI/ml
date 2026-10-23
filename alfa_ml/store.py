@@ -21,6 +21,9 @@ create table if not exists card_history (card_id text, version int, json text, t
 create table if not exists companies (company_id text primary key, external_id text, context_version text, json text, ts text);
 create table if not exists overrides (company_id text, version int, json text, ts text, primary key (company_id, version));
 create table if not exists drafts (draft_id text primary key, kind text, status text, json text, ts text);
+create table if not exists results (result_id text primary key, key text, json text, ts text);
+create index if not exists results_key on results (key);
+create table if not exists responses (request_id text primary key, json text, ts text);
 """)
 _lock = threading.Lock()
 
@@ -191,3 +194,35 @@ def pending_draft(profile_id: str) -> dict | None:
         if d and d.get("profile_id") == profile_id:
             return d
     return None
+
+
+# ── результаты подготовки по запросу Account-Service и отправленные ответы ────
+def save_result(result_id: str, key: str, res: dict):
+    with _lock:
+        _db.execute("insert or replace into results values (?,?,?,?)", (result_id, key, json.dumps(res, ensure_ascii=False), _now()))
+        _db.commit()
+
+
+def result(result_id: str) -> dict | None:
+    with _lock:
+        row = _db.execute("select json from results where result_id=?", (result_id,)).fetchone()
+    return json.loads(row[0]) if row else None
+
+
+def result_by_key(key: str) -> dict | None:
+    with _lock:
+        row = _db.execute("select json from results where key=? order by ts desc limit 1", (key,)).fetchone()
+    return json.loads(row[0]) if row else None
+
+
+def save_response(request_id: str, body: dict):
+    """Ответ на request_id фиксируется один раз: повторная доставка запроса получает тот же ответ (тот же event_id)."""
+    with _lock:
+        _db.execute("insert or ignore into responses values (?,?,?)", (request_id, json.dumps(body, ensure_ascii=False), _now()))
+        _db.commit()
+
+
+def response(request_id: str) -> dict | None:
+    with _lock:
+        row = _db.execute("select json from responses where request_id=?", (request_id,)).fetchone()
+    return json.loads(row[0]) if row else None

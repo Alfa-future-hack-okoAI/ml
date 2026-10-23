@@ -1,7 +1,11 @@
 """Сервисный слой: новость из очереди, карточки по запросу Account-Service, лента профиля в форме front-api.md,
 чат и изменение конфигурации через закрытый список операций (профиль, данные компании, карточка, шаблоны, признаки)."""
+import hashlib
+import json
 import logging
 import os
+import threading
+import uuid
 from datetime import datetime, timezone
 
 import yaml
@@ -43,42 +47,120 @@ def handle_news(news: CollectedNews, event_id: str, companies: list[str] | None 
     return res
 
 
-# ── карточки по запросу: человек открыл компанию → до max_news карточек под его роль ──
-def prepare(ev: AiPreparationRequested) -> dict:
-    co = ev.context.get("company") or {}
-    uid = ev.company_id
-    store.save_company(uid, co.get("external_id"), ev.context_version, data.raw_from_event(ev.context))
-    p = store.profile(f"{ev.requested_by}:{uid}", ev.role)
-    company, ctx_version = data.context(uid)[0], data.context_version(uid)
+# ── карточки по запросу Account-Service: requested → результат у ML → completed / failed ──
+# Контракт: Account-Service README_RABBITMQ.md, contracts/company.ai-preparation.finished.v1.schema.json.
+_key_locks: dict[str, threading.Lock] = {}
+_key_locks_guard = threading.Lock()
+
+
+def pipeline_version() -> str:
+    """Версия всего, что меняет результат: шаблоны (командные и пользовательские), признаки, промпты, модели."""
+    h = hashlib.sha256(json.dumps(config.MODELS, sort_keys=True).encode())
+    files = sorted(config.TEMPLATES_DIR.glob("*.yaml")) + sorted(config.USER_TEMPLATES_DIR.glob("*.yaml")) + \
+        sorted(features.FEATURES_DIR.glob("*.yaml")) + [config.ROOT / "prompts" / "prompts.yaml"] + \
+        ([features.USER_FILE] if features.USER_FILE.exists() else [])
+    for f in files:
+        h.update(f.read_bytes())
+    return f"ml-{PIPELINE_CODE_VERSION}+{h.hexdigest()[:12]}"
+
+
+PIPELINE_CODE_VERSION = "0.3"
+
+
+def _finished(ev: AiPreparationRequested, result: dict | None = None, error: dict | None = None) -> dict:
+    """Ответ строго по схеме finished v1: лишних полей верхнего уровня нет. event_id стабилен для повторной отправки."""
+    kind = "completed" if result else "failed"
+    return {"event_id": str(uuid.uuid5(uuid.NAMESPACE_URL, f"ml-service:{ev.request_id}:{kind}")),
+            "event_type": f"company.ai-preparation.{kind}", "version": 1,
+            "occurred_at": datetime.now(timezone.utc).isoformat(), "request_id": ev.request_id,
+            "company_id": ev.company_id, "role": ev.role, "context_version": ev.context_version,
+            "result": result, "error": error}
+
+
+def _pick(ev: AiPreparationRequested, uid: str, company: dict, p: Profile) -> tuple[list, list]:
+    """Отбор новостей: окно lookback_hours по дате публикации, связь ≥ MIN_MATCH_SCORE, не больше max_news.
+    Уровень и тему карточки правила шаблонов дают без LLM — новости, которые профиль скроет (ниже min_level,
+    скрытая тема), пропускаются до построения карточки: иначе деньги уходят на пустой экран."""
     arts = store.articles(ev.selection.lookback_hours, pl.TRIAGE_MIN)
-    matches = sorted(((pl.match(a, uid, company), a) for a in arts if a.templates), key=lambda x: -x[0].score)
-    picked, skipped, reason = [], [], None
+    matches = sorted(((pl.match(a, uid, company), a) for a in arts if a.templates), key=lambda x: (-x[0].score, x[1].event_id))
+    chosen, skipped = [], []
     for m, a in matches:
-        if len(picked) >= ev.selection.max_news:
+        if len(chosen) >= ev.selection.max_news:
             break
         if m.score < config.MIN_MATCH_SCORE:
             skipped.append({"event_id": a.event_id, "score": m.score, "reason": "слабая связь с компанией"})
             continue
-        old = store.card(f"card_{a.event_id}_{uid}")
-        if old and old.context_version == ctx_version:     # тот же контекст и те же правки — карточку не пересобираем
-            picked.append(old)
+        chans = pl.channels(a, uid, company)
+        level = max((LEVELS[c.level] for c in chans), default=1)
+        tids = {c.template_id for c in chans} or {h.template_id for h in a.templates}
+        if level < LEVELS[p.min_level] or tids <= set(p.muted_templates):
+            skipped.append({"event_id": a.event_id, "score": m.score, "reason": "профиль роли скрыл бы карточку"})
             continue
-        if not _budget_left():
-            reason = "дневной бюджет LLM исчерпан"
-            break
-        card = pl.build_card(a, uid, instruction=old.instruction if old else None, prev=old)   # уточнение пользователя не теряем
-        store.save_card(card, a.published_at)
-        picked.append(card)
-    if not matches:
-        reason = reason or f"за {ev.selection.lookback_hours} ч нет разобранных новостей по шаблонам"
-    elif not picked:
-        reason = reason or "ни одна новость не связана с компанией достаточно сильно"
-    views = sorted((v for c in picked if (v := view(c, p))), key=lambda v: -v.rank)
-    return {"event_type": "company.ai-preparation.completed", "version": 1, "request_id": ev.request_id,
-            "company_id": uid, "requested_by": ev.requested_by, "role": ev.role,
+        chosen.append((m, a))
+    return chosen, skipped[:20]
+
+
+def prepare(ev: AiPreparationRequested) -> tuple[dict, dict | None]:
+    """→ (ответное событие completed/failed, сохранённый результат). Повтор того же request_id — тот же ответ."""
+    if (prev := store.response(ev.request_id)) is not None:
+        return prev, store.result(prev["result"]["result_id"]) if prev.get("result") else None
+    if (ev.context.get("ml_context") or {}).get("excluded_from_ml"):
+        out = _finished(ev, error={"code": "EXCLUDED_COMPANY", "retryable": False,
+                                   "message": "Запись помечена Account-Service как excluded_from_ml (артефакт обезличивания): анализ не выполняется"})
+        store.save_response(ev.request_id, out)
+        return out, None
+    uid = ev.company_id
+    co = ev.context.get("company") or {}
+    store.save_company(uid, co.get("external_id"), ev.context_version, data.raw_from_event(ev.context))
+    company, ctx_version = data.context(uid)[0], data.context_version(uid)
+    p = store.profile(f"{ev.requested_by}:{uid}", ev.role)
+    chosen, weak = _pick(ev, uid, company, p)
+    news_revision = f"n{len(chosen)}:" + hashlib.sha256("|".join(a.event_id for _, a in chosen).encode()).hexdigest()[:16]
+    pv = pipeline_version()
+    key = hashlib.sha256("|".join(map(str, (uid, ev.role, ctx_version, ev.selection.lookback_hours, ev.selection.max_news,
+                                                 news_revision, pv, p.min_level, sorted(p.muted_templates)))).encode()).hexdigest()
+    with _key_locks_guard:
+        lock = _key_locks.setdefault(key, threading.Lock())
+    with lock:                                    # одинаковое смысловое задание не генерируется параллельно
+        res = store.result_by_key(key)
+        if res is None:
+            cards, reason = [], None
+            for m, a in chosen:
+                old = store.card(f"card_{a.event_id}_{uid}")
+                if old and old.context_version == ctx_version:     # тот же контекст и те же правки — не пересобираем
+                    cards.append(old)
+                    continue
+                if not _budget_left():
+                    reason = "дневной бюджет LLM исчерпан — построены не все карточки"
+                    break
+                card = pl.build_card(a, uid, instruction=old.instruction if old else None, prev=old)
+                store.save_card(card, a.published_at)
+                cards.append(card)
+            if chosen and not cards:
+                out = _finished(ev, error={"code": "BUDGET_EXHAUSTED", "retryable": True,
+                                           "message": "Дневной бюджет LLM исчерпан, карточки не построены"})
+                store.save_response(ev.request_id, out)
+                return out, None
+            if not chosen:
+                reason = f"за {ev.selection.lookback_hours} ч нет новостей, связанных с компанией (порог связи {config.MIN_MATCH_SCORE})"
+            res = {"result_id": str(uuid.uuid4()), "generated_at": datetime.now(timezone.utc).isoformat(),
+                   "company_id": uid, "role": ev.role, "context_version": ev.context_version, "ml_context_version": ctx_version,
+                   "selection": ev.selection.model_dump(), "news_revision": news_revision, "pipeline_version": pv,
+                   "card_ids": [c.card_id for c in cards], "skipped": weak, "reason": reason}
+            store.save_result(res["result_id"], key, res)
+    out = _finished(ev, result={k: res[k] for k in ("result_id", "news_revision", "pipeline_version", "generated_at")})
+    store.save_response(ev.request_id, out)
+    return out, res
+
+
+def render_result(res: dict, user_id: str | None = None) -> dict:
+    """Результат для экрана: карточки в форме highlights[] под профиль пользователя (его веса и порядок блоков)."""
+    p = store.profile(f"{user_id}:{res['company_id']}" if user_id else f"{res['company_id']}:{res['role']}", res["role"])
+    views = sorted((v for i in res["card_ids"] if (c := store.card(i)) and (v := view(c, p))), key=lambda v: -v.rank)
+    return {**{k: res[k] for k in ("result_id", "company_id", "role", "context_version", "news_revision",
+                                   "pipeline_version", "generated_at", "reason", "selection")},
             "profile": {"id": p.profile_id, "version": p.version, "preset": p.role},
-            "context_version": ev.context_version, "completed_at": datetime.now(timezone.utc).isoformat(),
-            "cards": [highlight(v, p, i) for i, v in enumerate(views, 1)], "skipped": skipped[:20], "reason": reason}
+            "highlights": [highlight(v, p, i) for i, v in enumerate(views, 1)], "disclaimer": config.DISCLAIMER}
 
 
 # ── лента профиля: одна карточка события × компании, подача — по профилю ────
@@ -114,6 +196,30 @@ def _src_out(card: Card, ids: list[str]) -> list[dict]:
                         "publishedAt": s.published_at.isoformat() if s.published_at else None,
                         "isBankAnalytics": s.kind == "alfa", "kind": s.kind})
     return out
+
+
+def _cite_label(x: dict) -> str:
+    """Источник одной строкой: «Альфа-Банк · ALFA-7M26 · с. 2, строки 14–16 · 31.07.2026» / «Новость · interfax · …»."""
+    if x["kind"] == "alfa":
+        where = f"с. {x['page']}" + (f", строки {x['lines'][0]}–{x['lines'][1]}" if x.get("lines") else "")
+        return " · ".join(filter(None, ["Альфа-Банк", x["title"], where, (x.get("publishedAt") or "")[:10]]))
+    return ("Новость · " if x["kind"] == "news" else "") + x["title"]
+
+
+def chat_front(out: dict) -> dict:
+    """Ответ чата в форме front-api.md (replyId, citations с label, trace-объект); исходные поля — рядом."""
+    steps = out.get("trace", [])
+    model = next((t.get("model") for t in steps if t.get("model")), None)
+    labels = {full: short for short, full in (out.get("labels") or {}).items()}
+    return {"replyId": uuid.uuid4().hex, "createdAt": datetime.now(timezone.utc).isoformat(),
+            "content": out.get("content", ""),
+            "citations": [{**c, "label": labels.get(c["id"], c["id"])} for c in out.get("citations", [])],
+            "trace": {"status": "completed", "statusDescription": steps[-1].get("step") if steps else "",
+                      "model": model, "executedSteps": [", ".join(f"{k}={v}" for k, v in t.items() if k not in ("detail",))
+                                                        for t in steps],
+                      "companyFactorsUsed": sorted({i.split(":")[-1] for c in out.get("claims", []) or []
+                                                    for i in c.get("source_ids", []) if i.startswith(("company:", "user:"))})},
+            **{k: v for k, v in out.items() if k not in ("content", "citations", "trace")}, "steps": steps}
 
 
 def data_used(c: Card, p: Profile | None = None) -> dict:
@@ -161,7 +267,13 @@ def highlight(v: ProfileView, p: Profile | None = None, position: int | None = N
             "bankAssessment": {"opinion": j(c.bank_view) or "Позиции Альфа-Банка по этой теме в предоставленных материалах нет.",
                                "referenceDocument": "; ".join(bank_docs) or None},
             "hypotheses": [x.text for x in c.hypotheses],
-            "reasoningBasis": {"companyFeatures": [f.why for f in c.factors], "sourceCitations": _src_out(c, all_ids)},
+            # форма frontend (src/types/news.ts): строки; подробные источники с цитатами — в citations рядом
+            "reasoningBasis": {"companyFeatures": [f"{r.title}: {features._fmt(r.value)}" for r in c.company_features
+                                                   if r.source_id in c.sources],
+                               "sourceCitations": [_cite_label(x) for x in _src_out(c, all_ids)],
+                               "hypotheses": [x.text for x in c.hypotheses],
+                               "matchFactors": [f.why for f in c.factors]},
+            "citations": _src_out(c, all_ids),
         },
         "dataUsed": data_used(c, p or (store.profile(v.profile_id) if v.profile_id else None)),
         "blocksOrder": v.blocks, "disclaimer": c.disclaimer, "card": c.model_dump(mode="json"),
@@ -175,7 +287,7 @@ def summary(company_id: str, p: Profile, period: str = "24h") -> dict:
     return {
         "calculatedAt": datetime.now(timezone.utc).isoformat(),
         "profile": {"id": p.profile_id, "version": p.version, "role": p.role},
-        "company": {"id": company_id, "name": f.get("company_name"), "okved": f"{f.get('okved_code')} {f.get('okved_name') or ''}".strip(),
+        "company": {"id": company_id, "name": f.get("company_name") or company_id, "description": f.get("okved_name"), "okved": f"{f.get('okved_code')} {f.get('okved_name') or ''}".strip(),
                     "tags": [data.SECTION_NAMES.get(f.get("okved_section"), ""), f.get("region") or ""]
                             + (["ВЭД: " + ", ".join(f["fts_countries"])] if f.get("fts_countries") else [])},
         "counters": {"highRisks": sum(v.card.status == "high_risk" for v in vs),
@@ -189,7 +301,8 @@ STATUS_LABELS = {"high_risk": "Высокий риск", "opportunity": "Воз�
                  "not_analyzed": "Не анализировалась"}
 
 
-def feed(company_id: str, p: Profile, period: str = "24h", scope: str = "company") -> list[dict]:
+def feed(company_id: str, p: Profile, period: str = "24h", scope: str = "company", status: str = "all",
+         sort_by: str = "rank") -> list[dict]:
     """Лента новостей с меткой для компании.
 
     scope=company — новости, связанные с компанией (балл связи ≥ MIN_MATCH_SCORE или уже есть карточка);
@@ -207,14 +320,18 @@ def feed(company_id: str, p: Profile, period: str = "24h", scope: str = "company
         if scope == "company" and not c and score < config.MIN_MATCH_SCORE:
             continue
         v = view(c, p) if c else None
-        status = c.status if c else "not_analyzed"
-        out.append({"id": a.event_id, "type": "news", "title": a.title, "source": a.source, "url": a.url,
+        st = c.status if c else "not_analyzed"
+        out.append({"id": a.event_id, "type": "news", "title": a.title, "source": a.source, "sourceLogo": None,
+                    "imageUrl": None, "url": a.url,
                     "publishedAt": a.published_at.isoformat() if a.published_at else None,
-                    "status": status, "statusLabel": STATUS_LABELS[status],
+                    "status": st, "statusLabel": STATUS_LABELS[st],
                     "rank": points(v.rank) if v else None, "rankRaw": v.rank if v else 0.0,
                     "matchScore": round(score, 3), "cardId": c.card_id if c else None,
                     "hiddenByProfile": bool(c and not v), "importance": a.importance})
-    out.sort(key=lambda x: (x["rankRaw"], x["matchScore"], x["publishedAt"] or ""), reverse=True)
+    if status != "all":
+        out = [x for x in out if x["status"] == status]
+    out.sort(key=(lambda x: x["publishedAt"] or "") if sort_by == "publishedAt" else
+             (lambda x: (x["rankRaw"], x["matchScore"], x["publishedAt"] or "")), reverse=True)
     for i, x in enumerate(out, 1):
         x["position"] = i
     return out
