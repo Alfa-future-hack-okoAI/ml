@@ -128,7 +128,7 @@
       ],
       "note": null,
       "author": "team",
-      "usedInCard": false
+      "usedInCard": true
     },
     {
       "name": "workers",
@@ -212,7 +212,7 @@
       ],
       "note": null,
       "author": "team",
-      "usedInCard": false
+      "usedInCard": true
     },
     {
       "name": "has_guarantee",
@@ -240,7 +240,7 @@
       ],
       "note": null,
       "author": "team",
-      "usedInCard": false
+      "usedInCard": true
     },
     {
       "name": "has_leasing",
@@ -254,7 +254,7 @@
       ],
       "note": null,
       "author": "team",
-      "usedInCard": false
+      "usedInCard": true
     },
     {
       "name": "has_deposit",
@@ -282,7 +282,7 @@
       ],
       "note": null,
       "author": "team",
-      "usedInCard": false
+      "usedInCard": true
     },
     {
       "name": "has_factoring",
@@ -296,7 +296,7 @@
       ],
       "note": null,
       "author": "team",
-      "usedInCard": false
+      "usedInCard": true
     },
     {
       "name": "has_foreign_trade",
@@ -365,7 +365,7 @@
       ],
       "note": null,
       "author": "team",
-      "usedInCard": true
+      "usedInCard": false
     },
     {
       "name": "buyer_concentration",
@@ -407,7 +407,7 @@
       ],
       "note": "уточнено пользователем: у нас упрощёнка (УСН)",
       "author": "team",
-      "usedInCard": true
+      "usedInCard": false
     },
     {
       "name": "sales_model",
@@ -491,7 +491,7 @@
       "fromFields": [],
       "note": null,
       "author": "team",
-      "usedInCard": true
+      "usedInCard": false
     },
     {
       "name": "avg_supplier_payment",
@@ -505,105 +505,112 @@
       ],
       "note": null,
       "author": "team",
-      "usedInCard": false
+      "usedInCard": true
     }
   ],
   "eventTable": [
     {
       "template_id": "demand",
       "name": "demand_move",
-      "value": "down",
-      "quote": "снижение темпов производства и продаж",
-      "source_ids": [
-        "news:a5a43993-af58-4c2f-b48e-3027ca20c8b2:s1",
-        "news:a5a43993-af58-4c2f-b48e-3027ca20c8b2:s4",
-        "news:a5a43993-af58-4c2f-b48e-3027ca20c8b2:s5"
-      ]
-    },
-    {
-      "template_id": "demand",
-      "name": "sectors",
-      "value": "автопром, легковой сегмент",
-      "quote": "нашего ведущего автопроизводителя в легковом сегменте - \"АвтоВАЗа\"",
-      "source_ids": [
-        "news:a5a43993-af58-4c2f-b48e-3027ca20c8b2:s5"
-      ]
-    },
-    {
-      "template_id": "regulation",
-      "name": "measure",
-      "value": "приостановка программ господдержки спроса по линии льготного автокредитования",
-      "quote": "Приостановка программ господдержки спроса по линии льготного автокредитования",
-      "source_ids": [
-        "news:a5a43993-af58-4c2f-b48e-3027ca20c8b2:s4",
-        "news:a5a43993-af58-4c2f-b48e-3027ca20c8b2:s5"
-      ]
-    },
-    {
-      "template_id": "regulation",
-      "name": "burden",
       "value": null,
       "quote": null,
       "source_ids": []
     },
     {
-      "template_id": "regulation",
-      "name": "sectors",
-      "value": "автопром",
-      "quote": "нашего ведущего автопроизводителя в легковом сегменте",
+      "template_id": "demand",
+      "name": "inflation_move",
+      "value": "down",
+      "quote": "годовая замедлилась до 7,15%",
       "source_ids": [
-        "news:a5a43993-af58-4c2f-b48e-3027ca20c8b2:s5"
+        "news:b637763c-7b51-416e-878e-efb1c62aef10:s1",
+        "news:b637763c-7b51-416e-878e-efb1c62aef10:s6"
+      ]
+    },
+    {
+      "template_id": "demand",
+      "name": "sectors",
+      "value": null,
+      "quote": null,
+      "source_ids": []
+    },
+    {
+      "template_id": "key_rate",
+      "name": "rate_new",
+      "value": 14,
+      "quote": "сохранить ключевую ставку на уровне 14%",
+      "source_ids": [
+        "news:b637763c-7b51-416e-878e-efb1c62aef10:s15"
+      ]
+    },
+    {
+      "template_id": "key_rate",
+      "name": "rate_change_pp",
+      "value": 0,
+      "quote": "сохранить ключевую ставку",
+      "source_ids": [
+        "news:b637763c-7b51-416e-878e-efb1c62aef10:s15"
+      ]
+    },
+    {
+      "template_id": "key_rate",
+      "name": "direction",
+      "value": "hold",
+      "quote": "сохранить ключевую ставку",
+      "source_ids": [
+        "news:b637763c-7b51-416e-878e-efb1c62aef10:s15"
+      ]
+    },
+    {
+      "template_id": "key_rate",
+      "name": "signal",
+      "value": "neutral",
+      "quote": "В сентябрьском заявлении нейтральный сигнал сохранен без изменений",
+      "source_ids": [
+        "news:b637763c-7b51-416e-878e-efb1c62aef10:s17"
       ]
     }
   ],
-  "rules": [
-    {
-      "template": "demand",
-      "channel": "Выручка от продаж",
-      "status": "high_risk",
-      "level": "medium",
-      "because": "Торговля и услуги первыми теряют выручку при охлаждении спроса",
-      "when": "c.okved_section in ('G', 'I') and t.demand_move == 'down'",
-      "inputs": {
-        "c.okved_section": "G",
-        "t.demand_move": "down"
-      }
-    }
-  ],
+  "rules": [],
   "matchFactors": [
     {
       "why": "Спрос и инфляция влияют на всех",
-      "weight": 0.135,
+      "weight": 0.12,
       "sourceIds": []
     },
     {
       "why": "Торговля и услуги напрямую зависят от спроса",
-      "weight": 0.36,
+      "weight": 0.32,
       "sourceIds": [
         "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:okved_section"
       ]
     },
     {
-      "why": "Мера касается отрасли компании",
-      "weight": 0.4,
-      "sourceIds": [
-        "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:okved_section"
-      ]
+      "why": "Ставка влияет на стоимость денег для любого бизнеса",
+      "weight": 0.175,
+      "sourceIds": []
     }
   ],
   "templates": [
     "demand",
-    "regulation"
+    "key_rate"
   ],
   "profile": {
     "id": "85fa0263-d12d-57fa-a431-b3eb278f7fe3:6d316e96-f31f-57b6-a029-fe1c730ac2ec",
-    "version": 1,
-    "weights": {},
-    "focus": [],
+    "version": 2,
+    "weights": {
+      "key_rate": 2.5,
+      "fx_trade": 0.5,
+      "regulation": 1.2
+    },
+    "focus": [
+      "кредит",
+      "долг",
+      "ликвидность"
+    ],
     "muted": [],
     "minLevel": "low"
   },
   "contextVersion": "sha256:634a49bda8b175edc8f5a6b2bbc06df87e6096736cd32f80c5b03dc60d543f37|u4",
-  "cardVersion": 5,
-  "instruction": "распиши подробнее, что это значит для нас с учётом УСН"
+  "cardVersion": 2,
+  "instruction": null
 }

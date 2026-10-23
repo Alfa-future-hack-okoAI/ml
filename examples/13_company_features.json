@@ -474,6 +474,19 @@
       ],
       "note": null,
       "author": "user:85fa0263-d12d-57fa-a431-b3eb278f7fe3:6d316e96-f31f-57b6-a029-fe1c730ac2ec"
+    },
+    {
+      "name": "supplier_top1_share",
+      "title": "Доля крупнейшего поставщика, %",
+      "value": 1.0,
+      "origin": "account",
+      "source_id": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:supplier_top1_share",
+      "formula": "num(r.suppliers.top1_share)",
+      "from_fields": [
+        "suppliers"
+      ],
+      "note": null,
+      "author": "user:85fa0263-d12d-57fa-a431-b3eb278f7fe3:6d316e96-f31f-57b6-a029-fe1c730ac2ec"
     }
   ],
   "sources": {
@@ -806,7 +819,7 @@
       "id": "user:6d316e96-f31f-57b6-a029-fe1c730ac2ec:user_notes",
       "kind": "user",
       "doc": "Профиль компании СтройСнаб «Белодама» — со слов пользователя",
-      "text": "Со слов пользователя: Основной покупатель — федеральные торговые сети. (со слов пользователя, 22.10.2026).",
+      "text": "Со слов пользователя: Основной покупатель — федеральные торговые сети. (со слов пользователя, 23.10.2026).",
       "page": null,
       "line_start": null,
       "line_end": null,
@@ -820,6 +833,19 @@
       "kind": "company",
       "doc": "Профиль компании СтройСнаб «Белодама» — Account-Service",
       "text": "Средний платёж поставщику: 45 млн ₽.",
+      "page": null,
+      "line_start": null,
+      "line_end": null,
+      "char_start": null,
+      "char_end": null,
+      "url": null,
+      "published_at": null
+    },
+    "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:supplier_top1_share": {
+      "id": "company:6d316e96-f31f-57b6-a029-fe1c730ac2ec:supplier_top1_share",
+      "kind": "company",
+      "doc": "Профиль компании СтройСнаб «Белодама» — Account-Service",
+      "text": "Доля крупнейшего поставщика, %: 1.",
       "page": null,
       "line_start": null,
       "line_end": null,
@@ -910,6 +936,63 @@
       "by": "85fa0263-d12d-57fa-a431-b3eb278f7fe3:6d316e96-f31f-57b6-a029-fe1c730ac2ec",
       "version": 4,
       "ts": "2026-10-22T19:41:04.961552+00:00"
+    },
+    {
+      "name": "seasonality",
+      "value": "Выраженная сезонность: пик весной и летом, провал зимой",
+      "note": "прямо указано пользователем",
+      "by": "85fa0263-d12d-57fa-a431-b3eb278f7fe3:6d316e96-f31f-57b6-a029-fe1c730ac2ec",
+      "version": 5,
+      "ts": "2026-10-23T13:21:45.857995+00:00"
+    },
+    {
+      "name": "_revert",
+      "reverts": 3,
+      "by": "85fa0263-d12d-57fa-a431-b3eb278f7fe3:6d316e96-f31f-57b6-a029-fe1c730ac2ec",
+      "version": 6,
+      "ts": "2026-10-23T13:22:41.095926+00:00"
+    },
+    {
+      "name": "user_notes",
+      "value": "Основной покупатель — федеральные торговые сети.",
+      "by": "85fa0263-d12d-57fa-a431-b3eb278f7fe3:6d316e96-f31f-57b6-a029-fe1c730ac2ec",
+      "version": 7,
+      "ts": "2026-10-23T13:22:41.112258+00:00"
+    },
+    {
+      "name": "_revert",
+      "reverts": 5,
+      "by": "85fa0263-d12d-57fa-a431-b3eb278f7fe3:6d316e96-f31f-57b6-a029-fe1c730ac2ec",
+      "version": 8,
+      "ts": "2026-10-23T13:22:44.605443+00:00"
+    },
+    {
+      "name": "user_notes",
+      "value": "Выручка компании не зависит от одного покупателя.",
+      "by": "85fa0263-d12d-57fa-a431-b3eb278f7fe3:6d316e96-f31f-57b6-a029-fe1c730ac2ec",
+      "version": 9,
+      "ts": "2026-10-23T13:30:56.710073+00:00"
+    },
+    {
+      "name": "_revert",
+      "reverts": 9,
+      "by": "test-cleanup",
+      "version": 10,
+      "ts": "2026-10-23T13:32:48.226685+00:00"
+    },
+    {
+      "name": "user_notes",
+      "value": "Выручка компании не зависит от одного покупателя.",
+      "by": "85fa0263-d12d-57fa-a431-b3eb278f7fe3:6d316e96-f31f-57b6-a029-fe1c730ac2ec",
+      "version": 11,
+      "ts": "2026-10-23T13:32:51.089806+00:00"
+    },
+    {
+      "name": "_revert",
+      "reverts": 11,
+      "by": "test-cleanup",
+      "version": 12,
+      "ts": "2026-10-23T13:34:09.869650+00:00"
     }
   ]
 }

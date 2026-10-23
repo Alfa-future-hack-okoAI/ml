@@ -57,6 +57,7 @@ AUTO_CARDS = os.environ.get("AUTO_CARDS", "0") == "1"
 DEMO_COMPANIES = [c for c in os.environ.get("DEMO_COMPANIES", "").split(",") if c]
 CARDS_PER_EVENT = int(os.environ.get("CARDS_PER_EVENT", "3"))   # бюджет: карточки только для топ-N компаний
 MIN_MATCH_SCORE = float(os.environ.get("MIN_MATCH_SCORE", "0.35"))
+RANK_SCALE = float(os.environ.get("RANK_SCALE", "5"))      # ранг для показа = округлить(дробный ранг × 5), от 1 до 10
 
 DISCLAIMER = (
     "Материал носит информационный характер и не является индивидуальной инвестиционной "

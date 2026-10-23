@@ -100,6 +100,8 @@ def test_prepare_builds_cards_on_request(monkeypatch):
     out = service.prepare(AiPreparationRequested(**EVENT))
     assert out["request_id"] == EVENT["request_id"] and out["profile"]["preset"] == "CFO"
     assert [c["id"] for c in out["cards"]] == [f"card_n-prep_{UID}"]
+    assert 1 <= out["cards"][0]["rank"] <= 10 and out["cards"][0]["position"] == 1
+    assert [service.points(x) for x in (0.25, 0.81, 1.44, 12.0)] == [1, 4, 7, 10]
     used = out["cards"][0]["dataUsed"]
     assert any(r["name"] == "okved_section" and r["value"] == "G" for r in used["companyFeatures"])
     assert used["rules"] and used["rules"][0]["when"]

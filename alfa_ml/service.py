@@ -78,7 +78,7 @@ def prepare(ev: AiPreparationRequested) -> dict:
             "company_id": uid, "requested_by": ev.requested_by, "role": ev.role,
             "profile": {"id": p.profile_id, "version": p.version, "preset": p.role},
             "context_version": ev.context_version, "completed_at": datetime.now(timezone.utc).isoformat(),
-            "cards": [highlight(v, p) for v in views], "skipped": skipped[:20], "reason": reason}
+            "cards": [highlight(v, p, i) for i, v in enumerate(views, 1)], "skipped": skipped[:20], "reason": reason}
 
 
 # ── лента профиля: одна карточка события × компании, подача — по профилю ────
@@ -134,7 +134,13 @@ def data_used(c: Card, p: Profile | None = None) -> dict:
     }
 
 
-def highlight(v: ProfileView, p: Profile | None = None) -> dict:
+def points(rank: float) -> int:
+    """Ранг для показа — целое от 1 до 10: округлить(дробный ранг × RANK_SCALE). Шкала абсолютная, не место в ленте:
+    при RANK_SCALE=5 медиана карточек (0,81) → 4, 90-й процентиль (1,44) → 7, закреплённые → 10."""
+    return max(1, min(10, int(round(rank * config.RANK_SCALE))))
+
+
+def highlight(v: ProfileView, p: Profile | None = None, position: int | None = None) -> dict:
     """Карточка в форме highlights[] из front-api.md (+ полная карточка в поле card и все входные данные в dataUsed)."""
     c = v.card
     j = lambda claims: " ".join(x.text for x in claims)
@@ -144,7 +150,7 @@ def highlight(v: ProfileView, p: Profile | None = None) -> dict:
                       for x in blk for i in x.source_ids})
     return {
         "id": c.card_id, "version": c.version, "relatedFeedItemId": c.event_id, "status": c.status, "level": c.level,
-        "rank": v.rank,
+        "rank": points(v.rank), "rankRaw": v.rank, "position": position,
         "publishedAt": next((s.published_at.isoformat() for s in c.sources.values() if s.kind == "news" and s.published_at), None),
         "whatHappened": c.what_happened[0].text if c.what_happened else "",
         "summary": c.consequences[0].text if c.consequences else "",
@@ -175,7 +181,7 @@ def summary(company_id: str, p: Profile, period: str = "24h") -> dict:
         "counters": {"highRisks": sum(v.card.status == "high_risk" for v in vs),
                      "opportunities": sum(v.card.status == "opportunity" for v in vs),
                      "totalEvents": len(store.articles(hours, 1))},
-        "highlights": [highlight(v, p) for v in vs[:10]],
+        "highlights": [highlight(v, p, i) for i, v in enumerate(vs[:10], 1)],
     }
 
 
@@ -187,9 +193,12 @@ def feed(company_id: str, p: Profile, period: str = "24h") -> list[dict]:
         v = by_event.get(a.event_id)
         out.append({"id": a.event_id, "type": "news", "title": a.title, "source": a.source, "url": a.url,
                     "publishedAt": a.published_at.isoformat() if a.published_at else None,
-                    "status": v.card.status if v else "unaccounted", "rank": v.rank if v else 0.0,
+                    "status": v.card.status if v else "unaccounted", "rank": points(v.rank) if v else None, "rankRaw": v.rank if v else 0.0,
                     "cardId": v.card.card_id if v else None, "importance": a.importance})
-    return sorted(out, key=lambda x: (x["rank"], x["publishedAt"] or ""), reverse=True)
+    out = sorted(out, key=lambda x: (x["rankRaw"], x["publishedAt"] or ""), reverse=True)
+    for i, x in enumerate(out, 1):
+        x["position"] = i
+    return out
 
 
 def company_view(company_id: str) -> dict:
@@ -277,9 +286,15 @@ def make_draft(kind: str, request: str, company_id: str, profile_id: str) -> dic
         try:
             obj = tpl.validate(text) if kind == "template" else features.validate(text, data.RAW_FIELDS)
             error = None
-            break
         except Exception as e:
             error = str(e)
+            continue
+        # командное пользователь не перезаписывает: это видно ещё на черновике, а не при сохранении
+        old = tpl.load_all().get(obj.id) if kind == "template" else next((f for f in feats if f.name == obj.name), None)
+        if old and old.author == "team":
+            error = (f"«{obj.id if kind == 'template' else obj.name}» — командный {'шаблон' if kind == 'template' else 'признак'}, "
+                     "пользователь его не меняет. Предложите правку финаналитику команды или попросите сделать свой с другим названием")
+        break
     did = pl.new_id()
     d = {"profile_id": profile_id, "company_id": company_id, "request": request, "yaml": text, "error": error,
          "explanation": out.get("explanation", "")}
@@ -319,8 +334,16 @@ def chat(company_id: str, p: Profile, message: str, card_id: str | None = None) 
     if cls == "smalltalk":
         return {"content": "Здравствуйте! Спросите о событии из ленты, уточните данные о компании или попросите изменить, что показывать.",
                 "trace": trace}
-    if cls == "confirm" and pending:
-        res = apply_draft(pending["draft_id"])
+    if cls == "confirm" and not pending:
+        return {"content": "Нет черновика, который ждёт подтверждения.", "trace": trace}
+    if cls == "confirm":
+        try:
+            res = apply_draft(pending["draft_id"])
+        except Exception as e:
+            store.save_draft(pending["draft_id"], pending["kind"], "rejected",
+                             {k: v for k, v in pending.items() if k not in ("status", "kind", "draft_id")} | {"error": str(e)})
+            trace.append({"step": "apply_draft", "draft_id": pending["draft_id"], "error": str(e)})
+            return {"content": f"Не сохранено: {e}", "trace": trace}
         trace.append({"step": "apply_draft", "draft_id": pending["draft_id"], **res})
         what = f"шаблон «{res['id']}» v{res['version']}" if res["applied"] == "template" else f"признак «{res['name']}» v{res['version']}"
         return {"content": f"Готово: {what} сохранён для вашей компании. {res.get('note', '')}".strip(), "applied": res, "trace": trace}
@@ -333,8 +356,10 @@ def chat(company_id: str, p: Profile, message: str, card_id: str | None = None) 
         return {"content": text, "profile": q.model_dump(), "trace": trace}
     if cls == "change":
         rows = data.context(company_id)[2]
-        out, _ = pl.ask("chat_change", message=message, features=[r for r in rows if r.name in
-                        {f.name for f in features.load_all() if f.editable}], has_card=bool(card_id))
+        editable = {f.name for f in features.load_all() if f.editable}
+        out, _ = pl.ask("chat_change", message=message, features=[r for r in rows if r.name in editable],
+                        locked=[r for r in rows if r.name not in editable], has_card=bool(card_id),
+                        overrides=store.overrides(company_id))
         ops = out.get("ops", []) or []
         trace.append({"step": "change_ops", "ops": ops})
         parts, extra = [], {}
@@ -362,7 +387,8 @@ def chat(company_id: str, p: Profile, message: str, card_id: str | None = None) 
                              if d["status"] == "pending" else f"черновик не прошёл проверку: {d['error']}")
         if company_ops and card_id and not any(o.get("op") == "rebuild_card" for o in ops):
             parts.append("данные компании обновлены; чтобы карточка их учла, попросите перестроить её")
-        text = ("Готово: " + "; ".join(parts) + ".") if parts else f"Не получилось перевести просьбу в изменение: {out.get('reason', '')}"
+        reason = (out.get("reason") or "").strip()
+        text = (("Готово: " + "; ".join(parts) + ".") + (f" {reason}" if reason else "")) if parts             else f"Не получилось перевести просьбу в изменение: {reason}"
         return {"content": text, **extra, "company": company_view(company_id)["features"] if company_ops else None, "trace": trace}
     return answer(company_id, message, card_id, trace)
 
