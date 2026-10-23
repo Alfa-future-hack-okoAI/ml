@@ -1,0 +1,176 @@
+# Интеграция с ML-сервисом
+
+Всё, что нужно, чтобы подключить ML-сервис к Account-Service, News-Collector и фронтенду. Как сервис устроен внутри — [PIPELINE.md](PIPELINE.md); как считаются статусы и ранги — документ для финаналитика.
+
+Ссылки на код ведут на ветку `dev` этого репозитория.
+
+## Коротко
+
+ML-сервис — один процесс на Python: HTTP API на порту **8090** и два потребителя RabbitMQ.
+
+```mermaid
+flowchart LR
+    NC[News-Collector] -- "news.collected.v1<br/>брокер news" --> ML[ML-сервис :8090]
+    ML -- "news.article.processed.v1" --> NCQ[(news.article.processed)]
+    AS[Account-Service] -- "company.ai-preparation.requested.v1<br/>брокер account" --> ML
+    ML -- "completed.v1 / failed.v1<br/>только result_id" --> AS
+    FE[Фронтенд / шлюз] -- "HTTP: лента, сводка, результат, чат" --> ML
+```
+
+1. **Новость.** News-Collector публикует новость → ML разбирает её один раз, без привязки к компании, и хранит у себя.
+2. **Подготовка.** Пользователь выбрал компанию → фронтенд вызывает `POST /companies/{id}/ai-preparations` в Account-Service → Account шлёт в ML запрос с контекстом компании и ролью → ML отбирает новости, строит карточки, сохраняет результат и отвечает `completed` с `result_id`.
+3. **Показ.** Фронтенд берёт статус из Account, а карточки — из ML: `GET /v1/results/{result_id}`. Лента новостей с метками — `GET /api/news/feed`, чат — `POST /api/ai/chat`.
+
+Swagger со всеми полями — `http://localhost:8090/docs`.
+
+## Запуск
+
+```bash
+cp .env.example .env            # вписать LLM_API_KEY
+uv sync && uv run python -X utf8 -m alfa_ml.api     # или: docker compose up -d --build
+```
+
+| Переменная | По умолчанию | Что задаёт |
+|---|---|---|
+| `LLM_API_KEY` | — | ключ команды к прокси моделей |
+| `RABBITMQ_URL` | `amqp://news:news_local@localhost:25672/news` | брокер News-Collector |
+| `ACCOUNT_RABBITMQ_URL` | `amqp://account:demo-account-rabbit-password@localhost:25674/account` | брокер Account-Service (другой vhost, другое соединение) |
+| `RABBITMQ_ENABLED` / `ACCOUNT_RABBITMQ_ENABLED` | `1` | `0` — не подключаться к брокеру |
+| `LLM_BUDGET_RUB_PER_DAY` | `300` | потолок расходов на LLM в сутки |
+| `MIN_MATCH_SCORE` | `0.35` | порог связи новости с компанией |
+| `RANK_SCALE` | `5` | ранг 1–10 = округлить(дробный ранг × 5) |
+| `DATA_DIR` | папка CSV организаторов | запасной источник данных о компании |
+
+Полный список — [config.py](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/config.py), пример — [.env.example](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/.env.example). В Docker адреса брокеров задаются через `RABBITMQ_DOCKER_URL` и `ACCOUNT_RABBITMQ_DOCKER_URL` ([compose.yaml](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/compose.yaml)).
+
+## Очереди
+
+| Направление | Брокер | Exchange | Ключ | Очередь | Кто объявляет | Код |
+|---|---|---|---|---|---|---|
+| News-Collector → ML | news | `news.events` (topic) | `news.collected.v1` | `news.collected` | News-Collector | [consumer.py:47](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/consumer.py#L47) |
+| ML → хранилище | news | `news.events` (topic) | `news.article.processed.v1` | `news.article.processed` | ML | [consumer.py:55](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/consumer.py#L55) |
+| Account → ML | account | `account-service.ai` (direct) | `company.ai-preparation.requested.v1` | `ml-service.company-ai-preparations` | Account и ML, одинаково | [consumer.py:81](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/consumer.py#L81) |
+| ML → Account | account | `account-service.ai` (direct) | `company.ai-preparation.completed.v1` / `.failed.v1` | `account-service.ai-results` | Account и ML, одинаково | [consumer.py:97](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/consumer.py#L97) |
+
+Топология Account повторена один в один: quorum-очереди, DLX `account-service.ai.failed`, `x-delivery-limit=20`. Источник — [Account-Service/broker/topology.py](https://github.com/Alfa-future-hack-okoAI/Account-Service/blob/dev/src/modules/ai_preparations/infrastructure/broker/topology.py). Если аргументы разойдутся, RabbitMQ вернёт `PRECONDITION_FAILED`. Каждый брокер подключается своим циклом: обрыв одного не останавливает другой ([consumer.py:31](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/consumer.py#L31)).
+
+## Account-Service: запрос подготовки и ответ
+
+Контракт задаёт Account-Service: [README_RABBITMQ.md](https://github.com/Alfa-future-hack-okoAI/Account-Service/blob/dev/README_RABBITMQ.md). ML выполняет его так.
+
+**Вход** — `company.ai-preparation.requested.v1`, модель [contracts.py:221](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/contracts.py#L221). Из `context` ML берёт профиль компании, `business_profile` и агрегаты `ml_context` ([data.py:101](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/data.py#L101)). Роль переводится в пресет по полю `aliases`, например «финансовый директор» → `CFO` ([store.py:102](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/store.py#L102), [profiles/](https://github.com/Alfa-future-hack-okoAI/ml/tree/dev/profiles)).
+
+**Что делает ML** ([service.py:103](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/service.py#L103)):
+
+1. Отбирает до `max_news` новостей за `lookback_hours` с баллом связи ≥ 0,35 ([service.py:80](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/service.py#L80)). Новости, которые профиль роли всё равно скроет (ниже минимального уровня, скрытая тема), пропускает до построения карточки.
+2. Считает смысловой ключ: компания, роль, `context_version`, правки пользователя, `selection`, набор новостей (`news_revision`), версия шаблонов, признаков, промптов и моделей (`pipeline_version`, [service.py:56](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/service.py#L56)). Есть результат с таким ключом → новый `completed` с прежним `result_id`, без LLM.
+3. Иначе строит карточки и сохраняет результат.
+
+**Выход** — строго по [finished.v1.schema.json](https://github.com/Alfa-future-hack-okoAI/Account-Service/blob/dev/contracts/company.ai-preparation.finished.v1.schema.json): лишних полей верхнего уровня нет ([service.py:70](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/service.py#L70)). AMQP-свойства: `type=CompanyAiPreparationCompleted|Failed`, `message_id=event_id`, `correlation_id=request_id`, `app_id=ml-service`, persistent, `mandatory=true`, publisher confirms.
+
+```json
+{"event_id": "1acc2774-ff1a-5bc9-ab9a-b3ee98df2a21", "event_type": "company.ai-preparation.completed", "version": 1,
+ "occurred_at": "2026-10-23T18:23:39.6Z", "request_id": "316c4d7e-…", "company_id": "73639047-…",
+ "role": "собственник бизнеса", "context_version": "sha256:6e61…",
+ "result": {"result_id": "49ee50ab-1b38-4b65-9bb1-984af719bc8c", "news_revision": "n5:110ad5914b38e090",
+            "pipeline_version": "ml-0.3+d71d9d617518", "generated_at": "2026-10-23T18:23:39.5Z"},
+ "error": null}
+```
+
+| `error.code` | Когда | `retryable` |
+|---|---|---|
+| `EXCLUDED_COMPANY` | `ml_context.excluded_from_ml = true` (артефакт обезличивания) | нет |
+| `BUDGET_EXHAUSTED` | новости есть, но дневной бюджет LLM кончился до первой карточки | да |
+| `ML_INTERNAL_ERROR` | исключение в ML | да |
+
+Нет подходящих новостей → это не ошибка: приходит `completed`, а в результате пустой список и `reason`.
+
+**Надёжность.** ACK уходит только после того, как результат сохранён, а ответ опубликован с подтверждением. Если публикация не прошла, запрос возвращается в очередь. Повторная доставка того же `request_id` получает тот же ответ с тем же `event_id`: Account примет его как безопасный дубль. Одинаковый смысловой ключ не генерируется параллельно.
+
+**Проверено.** Сквозной прогон на брокере из `compose.yaml` Account-Service: топологию объявил их код, ответ принят их моделью `AIPreparationFinished` и их проверками AMQP-свойств, дубль получил тот же `event_id`. В тестах ответ проверяется их JSON-схемой ([test_modular.py](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/tests/test_modular.py), копия схемы — [tests/contracts/](https://github.com/Alfa-future-hack-okoAI/ml/tree/dev/tests/contracts)).
+
+Синхронный вариант того же — `POST /v1/prepare` с телом события. Он возвращает `{"event": <ответ>, "result": <как GET /v1/results>}`. Удобно для отладки без брокера.
+
+## HTTP API для фронтенда
+
+Пути `/api/...` повторяют контракт бэкенда `front-api.md` (в git его нет) и типы фронтенда [src/types/news.ts](https://github.com/Alfa-future-hack-okoAI/frontend/blob/main/src/types/news.ts): параметры в camelCase. Пути `/v1/...` — те же данные с параметрами в snake_case.
+
+Во всех запросах:
+
+- `companyId` — UUID компании из Account-Service;
+- `userId` — UUID пользователя (`requested_by`), по нему ищется его профиль показа `<userId>:<companyId>`;
+- `role` — роль из Account, по ней выбирается пресет, если профиля ещё нет.
+
+Если Account ещё не присылал контекст компании, ответ — 404 с объяснением ([api.py:36](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/api.py#L36)).
+
+| Метод и путь | Параметры | Ответ | Код | Пример |
+|---|---|---|---|---|
+| `GET /v1/results/{result_id}` | `userId` | карточки результата подготовки под профиль пользователя | [api.py:131](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/api.py#L131) | [16_result.json](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/examples/16_result.json) |
+| `GET /api/news/feed` | `companyId`, `period` (24h, 3d, 7d, 30d), `status` (all, high_risk, opportunity, unaccounted, not_analyzed), `sortBy` (rank, publishedAt), `userId`, `role`, `scope` (company, all) | лента новостей с меткой | [api.py:159](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/api.py#L159), [service.py:326](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/service.py#L326) | [17_feed.json](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/examples/17_feed.json) |
+| `GET /api/news/summary` | `companyId`, `period`, `userId`, `role` | счётчики и до 10 карточек | [api.py:165](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/api.py#L165), [service.py:305](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/service.py#L305) | [08_summary_CFO.json](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/examples/08_summary_CFO.json) |
+| `POST /api/ai/chat` | тело: `companyId`, `message`, `userId`, `role`, `contextFeedItemId` | ответ с цитатами или применённое изменение | [api.py:170](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/api.py#L170), [service.py:232](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/service.py#L232) | [18_chat.json](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/examples/18_chat.json) |
+| `GET /v1/cards/{cardId}` | — | полная карточка: утверждения, источники до строки, трассировка агента | [api.py:91](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/api.py#L91) | [06_card.json](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/examples/06_card.json) |
+| `GET /v1/cards/{cardId}/data` | — | все данные, по которым сделан вывод | [api.py:96](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/api.py#L96) | [12_card_data_used.json](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/examples/12_card_data_used.json) |
+| `GET /v1/cards/{cardId}/history` | — | прежние версии карточки | [api.py:102](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/api.py#L102) | [14_card_versions.json](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/examples/14_card_versions.json) |
+| `POST /v1/cards/{cardId}/rebuild` | тело: `{"instruction": "…"}` | новая версия карточки с уточнением | [api.py:116](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/api.py#L116) | — |
+| `GET /v1/companies/{companyId}/context` | — | таблица признаков компании с формулами, сырые поля, история правок | [api.py:237](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/api.py#L237) | [13_company_features.json](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/examples/13_company_features.json) |
+| `GET /v1/profiles/{profileId}`, `PATCH` | профиль `<userId>:<companyId>`; PATCH — список операций | профиль показа и его версии | [api.py:180](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/api.py#L180) | — |
+| `GET /health` | — | статус и расход LLM за сутки | [api.py:48](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/api.py#L48) | — |
+
+### Лента: элемент
+
+| Поле | Что значит |
+|---|---|
+| `id` | id новости (= `relatedFeedItemId` карточки, = `contextFeedItemId` для чата) |
+| `status` / `statusLabel` | `high_risk` «Высокий риск», `opportunity` «Возможность», `unaccounted` «Не учтено» (карточка есть, ни одно правило не сработало), `not_analyzed` «Не анализировалась» (новость подходит компании, но карточку не строили) |
+| `rank` | целое 1–10; `null` у `not_analyzed` |
+| `rankRaw`, `position` | дробный ранг, по нему сортировка; место в ленте |
+| `matchScore` | связь новости с компанией, 0–1; есть и у `not_analyzed` |
+| `cardId` | карточка для `GET /v1/cards/{cardId}`; `null` у `not_analyzed` |
+| `hiddenByProfile` | карточка есть, но профиль пользователя её скрыл |
+| `type`, `source`, `url`, `publishedAt`, `importance` | тип (`news`), источник, ссылка, дата публикации, важность для бизнеса 1–5 |
+| `sourceLogo`, `imageUrl` | всегда `null`: ML их не знает |
+
+Без `scope=all` лента содержит только новости, связанные с компанией.
+
+### Карточка: элемент `highlights` (сводка и результат)
+
+Поля как в `front-api.md` и `HighlightItem` фронтенда (`id`, `relatedFeedItemId`, `status`, `publishedAt`, `whatHappened`, `summary`, `affectedAreas`, `details.*`) плюс:
+
+| Поле | Что значит |
+|---|---|
+| `rank`, `rankRaw`, `position`, `level`, `version` | ранг 1–10, дробный ранг, место, уровень (low, medium, high), версия карточки |
+| `details.reasoningBasis.companyFeatures` | данные компании, на которые сослалась карточка, строками |
+| `details.reasoningBasis.sourceCitations` | источники строками: «Альфа-Банк · ALFA-7M26 · с. 2, строки 94–95 · 2026-09-07» |
+| `details.reasoningBasis.hypotheses` | гипотезы, не подтверждённые источником |
+| `details.citations` | те же источники подробно: `quote` (дословная цитата), `page`, `lines`, `url`, `isBankAnalytics` |
+| `dataUsed` | все входные данные вывода: признаки компании с формулами, значения из новости с цитатами, сработавшие правила с условиями |
+| `blocksOrder` | в каком порядке показывать блоки для этой роли |
+| `disclaimer` | обязательный дисклеймер |
+
+Код — [service.py:271](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/service.py#L271).
+
+### Чат
+
+Запрос — как во front-api.md. `contextFeedItemId` — id новости из ленты: ML найдёт её карточку для этой компании. Ответ — `replyId`, `createdAt`, `content`, `citations` (с `label`, как метки `[B3]` в тексте, и `quote`), `trace` (`status`, `model`, `executedSteps`, `companyFactorsUsed`), `disclaimer`. Если сообщение что-то меняет, в ответе есть `profile`, `company`, `card` или `draft`.
+
+Что чат умеет менять — [PIPELINE.md, раздел 6](PIPELINE.md#6-чат-вопросы-и-изменения-через-закрытый-список-операций). Черновик нового шаблона или признака применяется только после ответа пользователя «применить».
+
+## Чего нет или что расходится
+
+| Что | Как сейчас | Кому решить |
+|---|---|---|
+| `GET /api/ai/digest`, `POST /api/news/summary/regenerate` из `front-api.md` | в ML нет. Пересборка — новый `POST /ai-preparations` в Account с новым `Idempotency-Key` | фронтенд и Account |
+| `rank` | 1–10; в [src/types/news.ts](https://github.com/Alfa-future-hack-okoAI/frontend/blob/main/src/types/news.ts) в комментарии «1–5» | фронтенд |
+| `reasoningBasis.sourceCitations` | строки, как в типах фронтенда; подробности — в `details.citations` | — |
+| `type: alfa_analytics` в ленте | отчёты Альфа-Банка в ленту не попадают, только как источники внутри карточек | обсудить |
+| Проверка доступа к `result_id` и компании | ML не проверяет JWT: доверяет шлюзу или Account | бэкенд |
+| Business-Impact-Service | репозиторий пуст; результаты хранит ML (SQLite в `state/`) | Baben |
+| Склейка дублей новостей | нет: одна новость в пересказе разных источников — разные карточки | ML |
+
+## Проверить у себя
+
+```bash
+uv run python -X utf8 -m pytest -q tests     # 19 офлайн-тестов, в том числе ответ по JSON-схеме Account
+curl "http://localhost:8090/api/news/feed?companyId=<uuid>&period=7d&role=финансовый директор"
+```

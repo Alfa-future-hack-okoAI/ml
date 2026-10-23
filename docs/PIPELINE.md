@@ -43,8 +43,8 @@ flowchart LR
     CH2 --> K[(карточка + все входные данные)]
     K --> V[6. Подача под профиль]
     PR[(профиль = пресет роли<br/>+ правки, версиями)] --> V
-    V --> RES[(company.ai-preparation.completed)]
-    V --> API[HTTP: /v1/prepare, /v1/summary,<br/>/v1/cards, /v1/chat]
+    K --> RES[(company.ai-preparation.completed<br/>только result_id)]
+    V --> API[HTTP: /v1/results, /api/news/feed,<br/>/api/news/summary, /api/ai/chat]
 ```
 
 Где решает LLM, а где код:
@@ -108,7 +108,7 @@ Account-Service присылает событие, когда человек о�
              "top_counterparties": [{"external_id": "U_248287", "outgoing_amount": "45006000.00", "mainokved_code": null}]}}
 ```
 
-Тот же запрос можно отправить синхронно: `POST /v1/prepare`.
+Тот же запрос можно отправить синхронно: `POST /v1/prepare`. Очереди, формат ответа `completed` / `failed`, кэш и повторы — [INTEGRATION.md](INTEGRATION.md#account-service-запрос-подготовки-и-ответ).
 
 ### 3.1. Сырые поля → признаки → правки пользователя
 
@@ -222,7 +222,7 @@ select_version         ok       выбрана версия с 5 замечан�
 
 Профиль — YAML-пресет роли ([`profiles/`](../profiles/)) плюс правки пользователя. Каждая правка — новая версия, `GET /v1/profiles/{id}` возвращает историю.
 
-Ответ на запрос — [`11_ai_preparation_completed.json`](../examples/11_ai_preparation_completed.json). Это `request_id`, профиль и карточки в форме `highlights` из `front-api.md` (`whatHappened`, `details.*`, `sourceCitations` с цитатой, страницей и строками), плюс `dataUsed` и полная карточка в `card`.
+Ответ Account-Service — [`11_ai_preparation_completed.json`](../examples/11_ai_preparation_completed.json): только ссылка `result_id`, как требует его контракт. Карточки — `GET /v1/results/{result_id}` ([`16_result.json`](../examples/16_result.json)): `highlights` в форме `front-api.md` (`whatHappened`, `details.*`, `sourceCitations`), плюс `details.citations` с цитатой, страницей и строками, `dataUsed` и полная карточка в `card`.
 
 ## 6. Чат: вопросы и изменения через закрытый список операций
 
@@ -295,36 +295,9 @@ bank_query: ключевая ставка прогноз ЦБ РФ
 
 Добавить шаблон можно тремя способами: положить файл в `templates/`, отправить `POST /v1/templates` (тело — YAML) или попросить в чате. Сейчас 6 командных шаблонов: `key_rate`, `fx_trade`, `demand`, `commodities`, `regulation`, `generic` (запасной). Писались быстро, их доводит финансовый аналитик.
 
-## 8. API
+## 8. API и очереди
 
-Swagger — `http://localhost:8090/docs`.
-
-| Метод | Путь | Что |
-|---|---|---|
-| GET | `/health` | статус, расход LLM за сутки, список шаблонов |
-| POST | `/v1/prepare` | то же, что событие `company.ai-preparation.requested`: карточки под компанию и роль |
-| POST | `/v1/news` | загрузить любую новость руками → разбор (и карточки, если передан `company_ids`) |
-| GET | `/v1/news/{id}` | разобранная новость |
-| GET | `/v1/feed?company_id=&role=&period=&scope=company` | новости компании с меткой `status` / `statusLabel`: высокий риск, возможность, не учтено, не анализировалась; `scope=all` — все новости |
-| GET | `/v1/summary?company_id=&role=&period=` | сводка: счётчики и до 10 карточек (форма `front-api.md`) |
-| GET | `/v1/cards/{id}`, `/v1/cards/{id}/data`, `/v1/cards/{id}/history` | карточка; все данные, по которым сделан вывод; прежние версии |
-| POST | `/v1/cards/build`, `/v1/cards/{id}/rebuild` | построить; перестроить с уточнением пользователя |
-| POST | `/v1/chat` | чат (форма `POST /api/ai/chat`) |
-| GET/PATCH | `/v1/profiles/{id}`, GET `/v1/profiles/presets` | профиль и история; правка операциями; пресеты ролей |
-| GET/POST | `/v1/templates` | шаблоны; добавить (YAML) |
-| GET/POST | `/v1/features` | реестр признаков; добавить (YAML) |
-| GET, POST | `/v1/drafts/{id}`, `/v1/drafts/{id}/apply` | черновик из чата; применить |
-| GET | `/v1/companies/{id}/context` | таблица признаков, сырые поля, история правок |
-| POST | `/v1/companies/{id}/overrides` | уточнить данные компании операциями |
-
-Очереди (все — exchange `news.events`, topic; имена меняются переменными окружения):
-
-| Направление | Ключ | Очередь |
-|---|---|---|
-| вход | `news.collected.v1` | `news.collected` (объявляет News-Collector) |
-| выход | `news.article.processed.v1` | `news.article.processed` |
-| вход | `company.ai-preparation.requested.v1` | `ml.company.ai-preparation.requested` (объявляет ML) |
-| выход | `company.ai-preparation.completed.v1` | `company.ai-preparation.completed` |
+Все эндпоинты, очереди, поля ответов и ссылки на код — [INTEGRATION.md](INTEGRATION.md). Swagger — `http://localhost:8090/docs`.
 
 ## 9. Запуск
 

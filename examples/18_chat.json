@@ -1,6 +1,6 @@
 {
-  "replyId": "0f5439b117394bb0ad80903fa6562b55",
-  "createdAt": "2026-10-23T18:27:12.073907+00:00",
+  "replyId": "91e8c0a6f61444db929c2e5722a7473e",
+  "createdAt": "2026-10-23T18:30:22.925602+00:00",
   "content": "Альфа-Банк ожидает сохранения паузы на заседании 23 октября и удержания ставки на уровне 14,0% до конца года [B2], [B3]. Ранее банк прогнозировал два снижения ставки до 13,5% к концу 2026 года [B5], [B6], [B7]. Прогноз был пересмотрен в отчёте от 11.09.2026 [B2], [B3]. Фактически ЦБ РФ сохранил ставку на уровне 14,0% 23.10.2026 [N7], [N14]. ЦБ ожидает длительного периода умеренно жёсткой ДКП для возврата инфляции к 4% [N1], [N2], [N4].",
   "citations": [
     {
@@ -99,8 +99,8 @@
     "statusDescription": "answer",
     "model": "qwen/qwen3.6-35b-a3b",
     "executedSteps": [
-      "step=route, class=question",
-      "step=answer, model=qwen/qwen3.6-35b-a3b, sources_used=['alfa:ALFA-Macro_Insights-Policy_Rate_11Sep:p1:s21', 'alfa:ALFA-Macro_Insights-Policy_Rate_11Sep:p1:s22', 'alfa:ALFA-consumption:p2:s8', 'alfa:ALFA-macro_stat1H26:p3:s17', 'alfa:ALFA-macro_stat1H26:p3:s18', 'news:060a64dd-31f1-4586-9b03-e21e856dcf77:s1', 'news:060a64dd-31f1-4586-9b03-e21e856dcf77:s4', 'news:060a64dd-31f1-4586-9b03-e21e856dcf77:s7', 'news:1c35bda0-cc38-414a-8897-f667af19df78:s4', 'news:d1d77d0f-86f5-462a-a3e5-2b37af6f4c77:s5'], unverified_quotes=0"
+      "Определён тип сообщения: вопрос по ленте",
+      "Ответ по 10 источникам, модель qwen/qwen3.6-35b-a3b"
     ],
     "companyFactorsUsed": []
   },

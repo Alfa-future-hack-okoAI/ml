@@ -206,6 +206,29 @@ def _cite_label(x: dict) -> str:
     return ("Новость · " if x["kind"] == "news" else "") + x["title"]
 
 
+ROUTE_TEXT = {"question": "вопрос по ленте", "preference": "настройка показа", "change": "изменение данных или карточки",
+              "confirm": "подтверждение черновика", "smalltalk": "разговор", "injection": "попытка изменить правила — отклонено"}
+
+
+def _step_text(t: dict) -> str:
+    """Шаг чата для человека: «Ответ по 7 источникам (модель qwen…)», а не служебные поля."""
+    k = t.get("step")
+    if k == "route":
+        return f"Определён тип сообщения: {ROUTE_TEXT.get(t.get('class'), t.get('class'))}"
+    if k == "answer":
+        return (f"Ответ по {len(t.get('sources_used') or [])} источникам, модель {t.get('model')}"
+                + (f"; цитат не найдено дословно: {t['unverified_quotes']}" if t.get("unverified_quotes") else ""))
+    if k in ("preference_ops", "company_ops"):
+        return "Применено: " + ("; ".join(t.get("applied") or []) or "ничего")
+    if k == "rebuild_card":
+        return f"Карточка перестроена, версия {t.get('version')}"
+    if k.startswith("draft_"):
+        return f"Черновик {'шаблона' if k == 'draft_template' else 'признака'}: {t.get('status')}"
+    if k == "apply_draft":
+        return "Черновик применён" if not t.get("error") else f"Черновик не применён: {t['error']}"
+    return k or ""
+
+
 def chat_front(out: dict) -> dict:
     """Ответ чата в форме front-api.md (replyId, citations с label, trace-объект); исходные поля — рядом."""
     steps = out.get("trace", [])
@@ -215,8 +238,7 @@ def chat_front(out: dict) -> dict:
             "content": out.get("content", ""),
             "citations": [{**c, "label": labels.get(c["id"], c["id"])} for c in out.get("citations", [])],
             "trace": {"status": "completed", "statusDescription": steps[-1].get("step") if steps else "",
-                      "model": model, "executedSteps": [", ".join(f"{k}={v}" for k, v in t.items() if k not in ("detail",))
-                                                        for t in steps],
+                      "model": model, "executedSteps": [_step_text(t) for t in steps],
                       "companyFactorsUsed": sorted({i.split(":")[-1] for c in out.get("claims", []) or []
                                                     for i in c.get("source_ids", []) if i.startswith(("company:", "user:"))})},
             **{k: v for k, v in out.items() if k not in ("content", "citations", "trace")}, "steps": steps}
@@ -268,7 +290,7 @@ def highlight(v: ProfileView, p: Profile | None = None, position: int | None = N
                                "referenceDocument": "; ".join(bank_docs) or None},
             "hypotheses": [x.text for x in c.hypotheses],
             # форма frontend (src/types/news.ts): строки; подробные источники с цитатами — в citations рядом
-            "reasoningBasis": {"companyFeatures": [f"{r.title}: {features._fmt(r.value)}" for r in c.company_features
+            "reasoningBasis": {"companyFeatures": [c.sources[r.source_id].text for r in c.company_features
                                                    if r.source_id in c.sources],
                                "sourceCitations": [_cite_label(x) for x in _src_out(c, all_ids)],
                                "hypotheses": [x.text for x in c.hypotheses],
