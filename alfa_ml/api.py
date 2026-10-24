@@ -2,7 +2,10 @@
 import asyncio
 import logging
 import os
+import threading
+import time
 import uuid
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Literal
@@ -187,14 +190,31 @@ class ChatIn(BaseModel):
     contextFeedItemId: str | None = None   # id новости из ленты (как во front-api.md); карточка ищется по паре новость × компания
 
 
+# Ответ чата считается до минуты, а прокси по дороге (туннель демо-стенда) рвёт соединение раньше, и фронтенд
+# повторяет тот же запрос. Повтор не запускает второй расчёт: он ждёт уже идущий, а готовый ответ отдаётся
+# повторам ещё CHAT_KEEP секунд. Заодно изменение профиля из чата не применяется дважды.
+_chat_runs: dict[tuple, tuple[Future, float]] = {}
+_chat_lock = threading.Lock()
+_chat_pool = ThreadPoolExecutor(max_workers=4)
+CHAT_KEEP = 600
+
+
 @app.post("/v1/chat", summary="Чат: вопрос с цитатами, изменение профиля, данных компании, карточки, шаблонов (форма POST /api/ai/chat)")
 def chat(m: ChatIn):
     m = m.model_copy(update={"companyId": _cid(m.companyId)})
     card_id = m.contextCardId or (f"card_{m.contextFeedItemId}_{m.companyId}" if m.contextFeedItemId else None)
     if card_id and not store.card(card_id):
         card_id = None
-    out = service.chat(m.companyId, _profile(m.profileId, m.role, m.companyId, m.userId), m.message, card_id)
-    return service.chat_front(out)
+    key = (m.profileId, m.role, m.companyId, m.userId, m.message, card_id)
+    now = time.monotonic()
+    with _chat_lock:
+        for k in [k for k, (f, t) in _chat_runs.items() if f.done() and now - t > CHAT_KEEP]:
+            del _chat_runs[k]
+        if key not in _chat_runs or (_chat_runs[key][0].done() and _chat_runs[key][0].exception()):
+            p = _profile(m.profileId, m.role, m.companyId, m.userId)
+            _chat_runs[key] = (_chat_pool.submit(lambda: service.chat_front(service.chat(m.companyId, p, m.message, card_id))), now)
+        fut = _chat_runs[key][0]
+    return fut.result()
 
 
 # ── пути и параметры в форме front-api.md и репозитория frontend (camelCase) ──

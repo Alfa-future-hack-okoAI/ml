@@ -329,3 +329,31 @@ def test_role_view_drops_invented_numbers_and_foreign_sources(monkeypatch):
     v = roles.build(card, p)
     assert [x["text"] for x in v["forYou"]] == ["Ставка 14% держит стоимость вашего долга"] and len(v["actions"]) == 1
     assert roles.get(card, p) == v and roles.get(card.model_copy(update={"version": 2}), p) is None
+
+
+def test_chat_retry_waits_for_running_answer(monkeypatch):
+    """Туннель рвёт соединение раньше, чем готов ответ, и фронтенд повторяет запрос: повтор ждёт идущий расчёт,
+    а не запускает второй."""
+    import threading
+    import time
+
+    from fastapi.testclient import TestClient
+
+    from alfa_ml import api
+
+    calls = []
+
+    def slow_chat(company_id, p, message, card_id=None):
+        calls.append(message)
+        time.sleep(0.5)
+        return {"content": "ответ", "trace": []}
+
+    monkeypatch.setattr(api.service, "chat", slow_chat)
+    monkeypatch.setattr(api, "_chat_runs", {})
+    c, body = TestClient(api.app), {"companyId": data.demo_companies()[0], "message": "вопрос для повтора"}
+    first = threading.Thread(target=lambda: c.post("/api/ai/chat", json=body))
+    first.start()
+    time.sleep(0.1)
+    r = c.post("/api/ai/chat", json=body)
+    first.join()
+    assert r.status_code == 200 and r.json()["content"] == "ответ" and calls == ["вопрос для повтора"]
