@@ -5,7 +5,7 @@
 ```bash
 cp .env.example .env      # вписать LLM_API_KEY; RabbitMQ — из News-Collector-Service
 uv sync && uv run python -X utf8 -m alfa_ml.api     # Swagger: http://localhost:8090/docs
-uv run python -X utf8 -m pytest -q tests             # 46 офлайн-тестов, из них 19 атак (нужны CSV организаторов)
+uv run python -X utf8 -m pytest -q tests             # 48 офлайн-тестов, из них 19 атак (нужны CSV организаторов)
 ```
 
 **Без ключа** (после дедлайна ключ отключают) сервис стартует в режиме replay: карточки, разборы новостей и ответы моделей, полученные вживую, берутся из `snapshot/`, окно ленты считается от последней новости снимка. Новые разборы и чат в этом режиме отвечают 503 с объяснением. CSV организаторов нужны в `От организаторов данные для участников/` (или `DATA_DIR`).
@@ -15,9 +15,13 @@ docker compose up -d --build                         # без .env — replay; �
 curl "localhost:8090/api/news/feed?companyId=U_26030&period=7d"
 ```
 
+## Весь продукт: приложение, вход, лента, чат
+
+ML-сервис — одна из частей «Альфа Око». Всё вместе — сбор новостей, Account-Service с входом через Keycloak, ML и фронтенд — поднимает `up.sh` из [Deployment](https://github.com/Alfa-future-hack-okoAI/Deployment) (до слияния PR — из [product](https://github.com/Alfa-future-hack-okoAI/product)). Приложение — <http://localhost:8080>. Вход — телефон и пароль из `Account-Service/fixtures/generated/users_credentials.csv`. В снимке есть карточки для компаний пользователей `F_15022`, `F_25423`, `F_82640`, `F_46878`, `F_34348`.
+
 ## Сценарий проверки ML-сервиса (10 минут, без ключа)
 
-CSV организаторов положить в `От организаторов данные для участников/` (или указать `DATA_DIR`): без них не считаются признаки демо-компаний и 6 из 46 тестов падают с FileNotFoundError.
+CSV организаторов положить в `От организаторов данные для участников/` (или указать `DATA_DIR`): без них не считаются признаки демо-компаний и 6 из 48 тестов падают с FileNotFoundError.
 
 1. `docker compose up -d --build`, затем `curl localhost:8090/health` — `"llm_mode": "replay"`.
 2. Лента компании с метками и сюжетами: `curl "localhost:8090/api/news/feed?companyId=U_26030&period=7d"`. У элемента — `status` («Высокий риск», «Возможность», …), `rank` 1–10, `sameEvent` — другие публикации о том же событии.
