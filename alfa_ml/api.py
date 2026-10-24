@@ -11,7 +11,7 @@ from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-from alfa_ml import data, features, llm, service, store
+from alfa_ml import config, data, features, llm, service, store
 from alfa_ml import templates as tpl
 from alfa_ml.contracts import AiPreparationRequested, CollectedNews
 
@@ -40,6 +40,13 @@ def _no_company(request: Request, e: KeyError):
                                                             "company.ai-preparation.requested по ней (POST /companies/{id}/ai-preparations)"})
 
 
+@app.exception_handler(llm.LLMError)
+def _no_model(request: Request, e: llm.LLMError):
+    """Модель недоступна: нет ключа (replay после дедлайна), обрыв провайдера, кончился бюджет. Готовое — из кэша и БД."""
+    return JSONResponse(status_code=503, content={"detail": f"Модель сейчас недоступна, новые разборы и ответы чата не строятся "
+                                                            f"(режим {config.LLM_MODE}). Готовые карточки и лента работают. {e}"})
+
+
 def _profile(profile_id: str | None, role: str, company_id: str, user_id: str | None = None):
     """Профиль показа: у пользователя Account — «<userId>:<companyId>», как в событии подготовки."""
     return store.profile(profile_id or (f"{user_id}:{company_id}" if user_id else f"{company_id}:{role}"), role)
@@ -47,7 +54,7 @@ def _profile(profile_id: str | None, role: str, company_id: str, user_id: str | 
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "llm_spent_rub_24h": round(llm.spent_today(), 2), "templates": list(tpl.load_all())}
+    return {"status": "ok", "llm_mode": config.LLM_MODE, "llm_spent_rub_24h": round(llm.spent_today(), 2), "templates": list(tpl.load_all())}
 
 
 class ManualNews(BaseModel):

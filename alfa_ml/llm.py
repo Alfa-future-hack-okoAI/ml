@@ -10,7 +10,8 @@ from openai import OpenAI
 
 from alfa_ml import config
 
-_client = OpenAI(api_key=config.LLM_API_KEY, base_url=config.LLM_BASE_URL, timeout=180, max_retries=0)
+# с пустым ключом OpenAI() падает при создании; в replay клиент не вызывается (ask_json отвечает из кэша или отказом)
+_client = OpenAI(api_key=config.LLM_API_KEY or "replay", base_url=config.LLM_BASE_URL, timeout=180, max_retries=0)
 _db = sqlite3.connect(config.STATE_DIR / "llm_cache.sqlite", check_same_thread=False)
 _db.execute("create table if not exists cache (k text primary key, model text, response text, cost real, ts real)")
 _lock = threading.Lock()
@@ -41,6 +42,8 @@ def ask_json(role: str, system: str, user: str, *, retries: int = 3) -> tuple[di
         row = _db.execute("select response, cost from cache where k=?", (k,)).fetchone()
     if row:
         return json.loads(row[0]), {"model": model, "cached": True, "cost": 0.0}
+    if config.LLM_MODE == "replay":
+        raise LLMError("ключа к моделям нет: режим replay, доступны только ответы из снапшота")
     last = None
     for attempt in range(1, retries + 1):
         try:

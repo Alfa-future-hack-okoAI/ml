@@ -32,6 +32,19 @@ def _now():
     return datetime.now(timezone.utc).isoformat()
 
 
+def clock() -> datetime:
+    """От какого момента считать окно ленты («за 24 часа», «за неделю»). В replay — от последней новости снапшота:
+    после дедлайна новых новостей нет, и окно от текущей даты было бы пустым. AS_OF задаёт момент явно."""
+    if config.AS_OF:
+        return datetime.fromisoformat(config.AS_OF)
+    if config.LLM_MODE == "replay":
+        with _lock:
+            row = _db.execute("select max(published_at) from articles").fetchone()
+        if row and row[0]:
+            return datetime.fromisoformat(row[0])
+    return datetime.now(timezone.utc)
+
+
 def seen(event_id: str) -> bool:
     with _lock:
         return _db.execute("select 1 from events where event_id=? and status='done'", (event_id,)).fetchone() is not None
@@ -57,7 +70,7 @@ def article(news_id: str) -> ProcessedArticle | None:
 
 
 def articles(since_hours: int = 72, min_importance: int = 3) -> list[ProcessedArticle]:
-    since = (datetime.now(timezone.utc) - timedelta(hours=since_hours)).isoformat()
+    since = (clock() - timedelta(hours=since_hours)).isoformat()
     with _lock:
         rows = _db.execute("select json from articles where published_at>=? and importance>=? order by published_at desc",
                            (since, min_importance)).fetchall()
@@ -83,7 +96,7 @@ def card(card_id: str) -> Card | None:
 
 
 def cards(company_id: str, since_hours: int = 72) -> list[Card]:
-    since = (datetime.now(timezone.utc) - timedelta(hours=since_hours)).isoformat()
+    since = (clock() - timedelta(hours=since_hours)).isoformat()
     with _lock:
         rows = _db.execute("select json from cards where company_id=? and published_at>=? order by score desc",
                            (company_id, since)).fetchall()

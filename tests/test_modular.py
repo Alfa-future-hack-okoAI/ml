@@ -153,3 +153,20 @@ def test_feed_labels_company_news():
     assert {x["status"] for x in service.feed(uid, p, "24h", status="not_analyzed")} == {"not_analyzed"}
     assert service.feed(uid, p, "24h", status="high_risk") == [] or all(
         x["status"] == "high_risk" for x in service.feed(uid, p, "24h", status="high_risk"))
+
+
+def test_replay_without_key_answers_from_cache_and_refuses_new_calls(monkeypatch):
+    """После дедлайна ключ отключат: готовое отдаётся из кэша, новый вызов модели — понятный 503, а не падение."""
+    from fastapi.testclient import TestClient
+
+    from alfa_ml import llm
+    from alfa_ml.api import app
+
+    monkeypatch.setattr(config, "LLM_MODE", "replay")
+    k = llm._key(config.MODELS["chat"] + ("+r" if config.REASONING["chat"] else ""), "s", "u")
+    llm._db.execute("insert or replace into cache values (?,?,?,?,?)", (k, "m", '{"ok": 1}', 0, 0))
+    assert llm.ask_json("chat", "s", "u")[0] == {"ok": 1}
+    with pytest.raises(llm.LLMError):
+        llm.ask_json("chat", "s", "другой вопрос")
+    r = TestClient(app).post("/api/ai/chat", json={"companyId": data.demo_companies()[0], "message": "Что говорит банк?"})
+    assert r.status_code == 503 and "replay" in r.json()["detail"]

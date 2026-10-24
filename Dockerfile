@@ -10,5 +10,6 @@ COPY features ./features
 COPY profiles ./profiles
 COPY prompts ./prompts
 COPY аналитика_md ./аналитика_md
+COPY snapshot ./snapshot
 EXPOSE 8090
 CMD ["uv", "run", "--no-sync", "python", "-m", "alfa_ml.api"]

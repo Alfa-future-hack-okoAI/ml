@@ -1,5 +1,7 @@
 """Настройки из окружения (.env в корне репозитория)."""
+import gzip
 import os
+import shutil
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -34,6 +36,16 @@ PROFILES_DIR = Path(os.environ.get("PROFILES_DIR", ROOT / "profiles"))
 COMPANY_NAMES_CSV = Path(os.environ.get("COMPANY_NAMES_CSV", ROOT / "от_команды" / "companies_names.csv"))
 STATE_DIR = Path(os.environ.get("STATE_DIR", ROOT / "state"))
 STATE_DIR.mkdir(parents=True, exist_ok=True)
+
+# Ключ к моделям отключают после дедлайна. Без ключа сервис работает в режиме replay: карточки, разборы новостей
+# и ответы моделей, полученные вживую, берутся из снапшота (tools/export_snapshot.py), новых вызовов нет.
+SNAPSHOT_DIR = Path(os.environ.get("SNAPSHOT_DIR", ROOT / "snapshot"))
+LLM_MODE = "live" if LLM_API_KEY else "replay"
+AS_OF = os.environ.get("AS_OF", "")   # ISO-время, от которого считается окно ленты; пусто — сейчас (в replay — снапшот)
+for _name in ("ml.sqlite", "llm_cache.sqlite"):
+    if not (STATE_DIR / _name).exists() and (SNAPSHOT_DIR / f"{_name}.gz").exists():
+        with gzip.open(SNAPSHOT_DIR / f"{_name}.gz") as _src, open(STATE_DIR / _name, "wb") as _dst:
+            shutil.copyfileobj(_src, _dst)
 # Шаблоны и признаки, добавленные пользователями, — отдельно от командных (не в git, у каждого развёртывания свои).
 USER_TEMPLATES_DIR = STATE_DIR / "user_templates"
 USER_FEATURES_FILE = STATE_DIR / "user_features.yaml"

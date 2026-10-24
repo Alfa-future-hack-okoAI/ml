@@ -1,8 +1,11 @@
 # ML-сервис. RabbitMQ поднимает News-Collector-Service (его compose); сюда — только адрес.
+name: alfa-ml
 services:
   ml:
     build: .
-    env_file: .env
+    env_file:
+      - path: .env        # без .env (и без ключа) сервис стартует в режиме replay из snapshot/
+        required: false
     environment:
       RABBITMQ_URL: ${RABBITMQ_DOCKER_URL:-amqp://news:news_local@host.docker.internal:25672/news}
       ACCOUNT_RABBITMQ_URL: ${ACCOUNT_RABBITMQ_DOCKER_URL:-amqp://account:demo-account-rabbit-password@host.docker.internal:25674/account}
