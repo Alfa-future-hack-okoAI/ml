@@ -214,3 +214,13 @@ def test_feedback_counts_in_quality_report():
         assert c.post("/v1/feedback", json={"cardId": "card_fb", "userId": u, "useful": useful, "reason": why}).json()["ok"]
     fb = c.get("/v1/quality").json()["feedback_30d"]
     assert fb["votes"] == 2 and fb["useful_share"] == 0.5 and fb["not_useful_reasons"] == {"не про мой бизнес": 1}
+
+
+def test_concentration_needs_payment_coverage():
+    """Платежи через банк по 0,1% выручки ничего не говорят о зависимости от покупателя: признак — «нет данных»."""
+    r = data.raw(data.demo_companies()[0])
+    thin = {**r, "revenue_company": 1e11, "buyers": {"total_rub": 9.5e7, "count": 4, "top1_share": 0.75, "known_share": 0, "sections": {}}}
+    f = features.compute(thin, "U_thin", [])[0]
+    assert f["buyers_coverage"] < 0.01 and f["buyer_concentration"] is None
+    f = features.compute({**thin, "revenue_company": 1e9}, "U_thick", [])[0]
+    assert f["buyer_concentration"] is True

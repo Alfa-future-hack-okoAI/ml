@@ -50,7 +50,10 @@ def rub(x) -> str:
 
 
 _env = Environment()
-_env.globals.update(rub=rub, section_name=lambda s: SECTION_NAMES.get(s, "?"))
+_env.globals.update(rub=rub, section_name=lambda s: SECTION_NAMES.get(s, "?"),
+                    # {'C': 0.46, 'G': 0.21} → «C обрабатывающие производства 46%, G торговля 21%»: модель видит, что раздел — широкая группа
+                    sections=lambda d: ", ".join(f"{k} {SECTION_NAMES.get(k, '?')} {v:.0%}" for k, v in
+                                                 sorted((d or {}).items(), key=lambda kv: -kv[1])) or "нет данных")
 
 
 def _fmt(v) -> str:

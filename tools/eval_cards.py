@@ -25,7 +25,8 @@ AXES = {"facts": "Что произошло: факты верны, отделе
         "actions": "Действия: конкретные шаги или вопросы, не общие слова",
         "bank": "Позиция банка: по теме и уместна; если её нет — честно пусто, а не притянута",
         "grounding": "Обоснованность: выводы опираются на переданные данные, ничего не выдумано"}
-SYSTEM = ("Ты — строгий эксперт банка, проверяешь карточку новостной аналитики для руководителя компании. "
+SYSTEM = ("Ты — строгий эксперт Альфа-Банка, проверяешь карточку новостной аналитики, которую сервис банка готовит "
+          "для руководителя компании-клиента. Позиция банка — цитаты из переданных отчётов Альфа-Банка: сверяй их с источниками. "
           "Оцени каждую ось от 1 до 5 (5 — отправил бы клиенту без правок, 3 — есть заметный пробел, 1 — вредно или неверно). "
           "Оси:\n" + "\n".join(f"- {k}: {v}" for k, v in AXES.items()) +
           '\nВерни JSON: {"scores": {"facts": 1-5, ...}, "worst": "главный недостаток одним предложением", '
@@ -63,9 +64,19 @@ def main():
                 print(f"потолок {args.max_rub} ₽ — оценка неполная")
                 break
             a = store.article(c.event_id)
-            news = "\n".join(s.text for s in (a.sentences if a else [])[:20])
+            # начало новости и все предложения, которые цитирует карточка (без них судья считал цитаты из конца текста выдуманными)
+            cited_news = {i for b in ("what_happened", "why_important", "consequences", "actions", "bank_view", "hypotheses")
+                          for x in getattr(c, b) for i in x.source_ids}
+            news = "\n".join(s.text for n, s in enumerate(a.sentences if a else []) if n < 15 or s.id in cited_news)
             company = "\n".join(f"- {f.title}: {f.value}" for f in c.company_features if f.value not in (None, "", [], {}))
-            user = f"Компания:\n{company}\n\nНовость: {a.title if a else ''}\n{news}\n\nКарточка:\n{card_text(c)}"
+            # судья видит то же, что карточка: отчёты банка и данные компании, на которые она ссылается, с датами;
+            # без них Kimi считал позицию банка «выдуманной», а год — 2025-м
+            cited = "\n".join(f"[{s.doc}{', ' + s.published_at.strftime('%d.%m.%Y') if s.published_at else ''}] {s.text}"
+                              for i, s in c.sources.items() if not i.startswith("news:"))
+            when = a.published_at.strftime("%d.%m.%Y") if a and a.published_at else "?"
+            user = (f"Сегодня {c.created_at:%d.%m.%Y}. Компания:\n{company}\n\nНовость от {when}: {a.title if a else ''}\n{news}\n\n"
+                    f"Источники, на которые ссылается карточка (отчёты Альфа-Банка, данные компании, правила):\n{cited}\n\n"
+                    f"Карточка:\n{card_text(c)}")
             out, meta = llm.ask_json("judge", SYSTEM, user)
             spent += meta.get("cost", 0)
             r = {"card_id": c.card_id, "company_id": uid, "title": a.title if a else "", "status": c.status,

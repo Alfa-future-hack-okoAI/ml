@@ -161,39 +161,57 @@
   text: "Страны внешнеэкономической деятельности: {{ v | join(', ') if v else 'нет данных ФТС' }}"
 
 - name: buyers
-  title: Поступления от контрагентов с 1 января
+  title: Поступления от покупателей с 1 января (кто платит компании)
   type: object
   expr: r.buyers
   from: [payments]
   editable: false
   text: >-
-    Поступления от контрагентов с 1 января: {{ rub(v.total_rub) }} от {{ v.count }} плательщиков;
-    доля крупнейшего — {{ v.top1_share }}; отрасль известна для доли {{ v.known_share }} суммы;
-    разделы ОКВЭД плательщиков: {{ v.sections }}
+    Поступления от покупателей (кто платит компании) с 1 января: {{ rub(v.total_rub) }} от {{ v.count }} плательщиков;
+    доля крупнейшего покупателя — {{ v.top1_share }}; отрасль известна для доли {{ v.known_share }} суммы;
+    разделы ОКВЭД покупателей (раздел — широкая группа отраслей, не конкретная отрасль): {{ sections(v.sections) }}
 
 - name: suppliers
-  title: Платежи контрагентам с 1 января
+  title: Платежи поставщикам с 1 января (кому платит компания)
   type: object
   expr: r.suppliers
   from: [payments]
   editable: false
   text: >-
-    Платежи контрагентам с 1 января: {{ rub(v.total_rub) }} {{ v.count }} получателям;
-    доля крупнейшего — {{ v.top1_share }}; отрасль известна для доли {{ v.known_share }} суммы;
-    разделы ОКВЭД получателей: {{ v.sections }}
+    Платежи поставщикам (кому платит компания) с 1 января: {{ rub(v.total_rub) }} {{ v.count }} получателям;
+    доля крупнейшего поставщика — {{ v.top1_share }}; отрасль известна для доли {{ v.known_share }} суммы;
+    разделы ОКВЭД поставщиков (раздел — широкая группа отраслей, не конкретная отрасль): {{ sections(v.sections) }}
+
+# Платежи в выборке — только через Альфа-Банк. У части крупных компаний они покрывают < 0,2% выручки:
+# «74% поступлений от одного покупателя» по 95 млн ₽ при выручке 105 млрд ₽ ничего не говорит о выручке.
+- name: buyers_coverage
+  title: Какая доля выручки видна по поступлениям через банк
+  type: number
+  expr: "round(num(f.buyers.total_rub) / num(f.revenue), 4) if num(f.revenue) > 0 else None"
+  from: [payments, revenue_company]
+  editable: false
+  text: "По поступлениям через Альфа-Банк видно {{ ('%.1f' % (v * 100)) | replace('.', ',') }}% выручки компании"
+
+- name: suppliers_coverage
+  title: Платежи поставщикам через банк в долях выручки
+  type: number
+  expr: "round(num(f.suppliers.total_rub) / num(f.revenue), 4) if num(f.revenue) > 0 else None"
+  from: [payments, revenue_company]
+  editable: false
+  text: "Платежи поставщикам через Альфа-Банк — {{ ('%.1f' % (v * 100)) | replace('.', ',') }}% выручки компании"
 
 - name: buyer_concentration
-  title: Выручка зависит от одного покупателя (доля крупнейшего ≥ 40%)
+  title: Выручка зависит от одного покупателя (доля крупнейшего ≥ 40%, видно ≥ 5% выручки)
   type: bool
-  expr: num(f.buyers.top1_share) >= 0.4
-  from: [payments]
+  expr: "(num(f.buyers.top1_share) >= 0.4) if num(f.buyers_coverage) >= 0.05 else None"   # мало данных — не знаем
+  from: [payments, revenue_company]
   editable: false
 
 - name: supplier_concentration
-  title: Закупки зависят от одного поставщика (доля крупнейшего ≥ 40%)
+  title: Закупки зависят от одного поставщика (доля крупнейшего ≥ 40%, платежи ≥ 5% выручки)
   type: bool
-  expr: num(f.suppliers.top1_share) >= 0.4
-  from: [payments]
+  expr: "(num(f.suppliers.top1_share) >= 0.4) if num(f.suppliers_coverage) >= 0.05 else None"
+  from: [payments, revenue_company]
   editable: false
 
 # ── бизнес-профиль: заполняет Account-Service или сам пользователь из чата ──

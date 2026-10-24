@@ -1,7 +1,6 @@
 """Вызов разрешённых LLM: модель по роли шага, JSON-ответ, кэш на диске, повторы, журнал расхода."""
 import hashlib
 import json
-import re
 import sqlite3
 import threading
 import time
@@ -27,10 +26,10 @@ def _key(model: str, system: str, user: str) -> str:
 
 def _parse_json(text: str) -> dict:
     """Модели иногда оборачивают JSON в ```json …``` или добавляют текст вокруг."""
-    m = re.search(r"\{.*\}", text, re.S)
-    if not m:
+    start = text.find("{")
+    if start < 0:
         raise LLMError(f"в ответе нет JSON: {text[:200]}")
-    return json.loads(m.group(0))
+    return json.JSONDecoder().raw_decode(text[start:])[0]   # первый объект: Kimi иногда пишет два JSON подряд
 
 
 def ask_json(role: str, system: str, user: str, *, retries: int = 3) -> tuple[dict, dict]:
