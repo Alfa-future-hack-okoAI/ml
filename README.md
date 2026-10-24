@@ -5,7 +5,7 @@
 ```bash
 cp .env.example .env      # вписать LLM_API_KEY; RabbitMQ — из News-Collector-Service
 uv sync && uv run python -X utf8 -m alfa_ml.api     # Swagger: http://localhost:8090/docs
-uv run python -X utf8 -m pytest -q tests             # 42 офлайн-теста, из них 18 атак
+uv run python -X utf8 -m pytest -q tests             # 46 офлайн-тестов, из них 19 атак (нужны CSV организаторов)
 ```
 
 **Без ключа** (после дедлайна ключ отключают) сервис стартует в режиме replay: карточки, разборы новостей и ответы моделей, полученные вживую, берутся из `snapshot/`, окно ленты считается от последней новости снимка. Новые разборы и чат в этом режиме отвечают 503 с объяснением. CSV организаторов нужны в `От организаторов данные для участников/` (или `DATA_DIR`).
@@ -14,6 +14,32 @@ uv run python -X utf8 -m pytest -q tests             # 42 офлайн-тест�
 docker compose up -d --build                         # без .env — replay; проверка: curl localhost:8090/health
 curl "localhost:8090/api/news/feed?companyId=U_26030&period=7d"
 ```
+
+## Сценарий проверки ML-сервиса (10 минут, без ключа)
+
+CSV организаторов положить в `От организаторов данные для участников/` (или указать `DATA_DIR`): без них не считаются признаки демо-компаний и 6 из 46 тестов падают с FileNotFoundError.
+
+1. `docker compose up -d --build`, затем `curl localhost:8090/health` — `"llm_mode": "replay"`.
+2. Лента компании с метками и сюжетами: `curl "localhost:8090/api/news/feed?companyId=U_26030&period=7d"`. У элемента — `status` («Высокий риск», «Возможность», …), `rank` 1–10, `sameEvent` — другие публикации о том же событии.
+3. Карточка: `cardId` из ленты → `GET /v1/cards/{cardId}` — утверждения с типом (`fact` / `bank` / `ai` / `hypothesis`), цитатами и источниками до строки отчёта; `trace` — шаги агента; `GET /v1/cards/{cardId}/data` — все данные вывода: признаки компании с формулами, значения из новости, сработавшие правила.
+4. Та же новость под другой ролью: `GET /api/news/summary?companyId=U_26030&period=7d&role=OWNER` против `role=CFO` — другой порядок блоков и уровень отсечения.
+5. Своя новость: `POST /v1/news` с `{"title": …, "content": …, "company_ids": ["U_26030"]}`. Без ключа карточка собирается правилами (`generated_by: rules`), с ключом — агентом.
+6. Вопрос: `POST /api/ai/chat` с `{"companyId": "U_26030", "message": "Что Альфа-Банк думает о ставке?"}`. Без ключа — ответ поиском по источникам с пометкой.
+7. Качество: `GET /v1/quality`, разбор — [docs/QUALITY.md](docs/QUALITY.md).
+
+С ключом (`cp .env.example .env`, вписать `LLM_API_KEY`) разбор новостей, карточки и чат идут через разрешённые модели; очереди RabbitMQ — [docs/INTEGRATION.md](docs/INTEGRATION.md).
+
+| Переменная | По умолчанию | Что задаёт |
+|---|---|---|
+| `LLM_API_KEY`, `LLM_BASE_URL` | —, прокси организаторов | ключ к моделям; без ключа — режим replay |
+| `DATA_DIR` | `От организаторов данные для участников/` | CSV организаторов |
+| `STATE_DIR` | `state/` | SQLite, кэш ответов моделей; пустой — разворачивается из `snapshot/` |
+| `RABBITMQ_ENABLED`, `ACCOUNT_RABBITMQ_ENABLED` | `1` | `0` — работать без брокеров |
+| `LLM_BUDGET_RUB_PER_DAY` | `300` | потолок расходов на модели за 24 ч |
+| `ML_ADMIN_TOKEN` | — | заголовок `X-Admin-Token` для правки командных шаблонов по HTTP; пусто — только файлами |
+| `AS_OF` | — | момент, от которого считается окно ленты |
+
+Остальные — в [.env.example](.env.example) и [docs/INTEGRATION.md](docs/INTEGRATION.md#запуск).
 
 ## Что здесь лежит
 
