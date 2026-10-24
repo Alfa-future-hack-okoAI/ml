@@ -5,7 +5,7 @@
 ```bash
 cp .env.example .env      # вписать LLM_API_KEY; RabbitMQ — из News-Collector-Service
 uv sync && uv run python -X utf8 -m alfa_ml.api     # Swagger: http://localhost:8090/docs
-uv run python -X utf8 -m pytest -q tests             # 40 офлайн-тестов, из них 18 атак
+uv run python -X utf8 -m pytest -q tests             # 42 офлайн-теста, из них 18 атак
 ```
 
 **Без ключа** (после дедлайна ключ отключают) сервис стартует в режиме replay: карточки, разборы новостей и ответы моделей, полученные вживую, берутся из `snapshot/`, окно ленты считается от последней новости снимка. Новые разборы и чат в этом режиме отвечают 503 с объяснением. CSV организаторов нужны в `От организаторов данные для участников/` (или `DATA_DIR`).

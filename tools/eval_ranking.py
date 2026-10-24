@@ -104,15 +104,22 @@ def main():
         "companies": len(data.demo_companies()), "pairs": len(labeled), "news_window_days": args.days,
         "label_share": {str(g): round(sum(1 for r in labeled if r["label"] == g) / max(1, len(labeled)), 3) for g in (0, 1, 2)},
         "metrics": {name: {k: round(sum(v) / len(v), 3) for k, v in m.items()} for name, m in results.items()},
+        # 5 компаний — мало для среднего: по каждой компании видно, везде ли способ лучше
+        "ndcg_at_10_by_company": {name: dict(zip(data.demo_companies(), (round(x, 3) for x in m["ndcg_at_10"])))
+                                  for name, m in results.items()},
         "spent_rub_this_run": round(spent, 2),
     }
     (OUT / "ranking_eval.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1), encoding="utf-8")
-    lines = [f"# Отбор новостей: наш балл против простых вариантов\n",
+    lines = ["# Отбор новостей: наш балл против простых вариантов\n",
              f"Разметка: {summary['labeler']} ({summary['labels_by']}), {summary['pairs']} пар, "
              f"{summary['companies']} компании, новости за {args.days} дн. Доли меток 0/1/2: "
              + " / ".join(f"{summary['label_share'][g]:.0%}" for g in "012") + ".\n",
              "| Способ | P@5 (метка ≥ 1) | P@5 (метка 2) | nDCG@10 |", "|---|---|---|---|"]
     lines += [f"| {n} | {m['p_at_5']:.2f} | {m['p_at_5_strict']:.2f} | {m['ndcg_at_10']:.2f} |" for n, m in summary["metrics"].items()]
+    comps = data.demo_companies()
+    lines += ["", "nDCG@10 по компаниям (5 компаний — мало для вывода о среднем; смотрите, везде ли разница в одну сторону):", "",
+              "| Способ | " + " | ".join(comps) + " |", "|---" * (len(comps) + 1) + "|"]
+    lines += [f"| {n} | " + " | ".join(f"{v[c]:.2f}" for c in comps) + " |" for n, v in summary["ndcg_at_10_by_company"].items()]
     (OUT / "ranking_eval.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     print(json.dumps(summary, ensure_ascii=False, indent=1))
 

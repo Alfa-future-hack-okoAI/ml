@@ -54,11 +54,13 @@ def main():
     if LABELS.exists():
         for line in LABELS.read_text(encoding="utf-8").splitlines():
             r = json.loads(line)
-            have[r["card_id"]] = r
-    spent = 0.0
+            have[f"{r['card_id']}@v{r.get('version', 1)}"] = r
+    spent, current = 0.0, []
     for uid in data.demo_companies():
         for c in store.cards(uid, 24 * 365)[:args.n]:              # отсортированы по баллу
-            if c.card_id in have:
+            key = f"{c.card_id}@v{c.version}"
+            current.append(key)
+            if key in have:
                 continue
             if spent >= args.max_rub:
                 print(f"потолок {args.max_rub} ₽ — оценка неполная")
@@ -79,13 +81,13 @@ def main():
                     f"Карточка:\n{card_text(c)}")
             out, meta = llm.ask_json("judge", SYSTEM, user)
             spent += meta.get("cost", 0)
-            r = {"card_id": c.card_id, "company_id": uid, "title": a.title if a else "", "status": c.status,
+            r = {"card_id": c.card_id, "version": c.version, "company_id": uid, "title": a.title if a else "", "status": c.status,
                  "scores": {k: int(out["scores"][k]) for k in AXES}, "worst": out.get("worst", ""),
                  "send_as_is": bool(out.get("send_as_is")), "judge": meta["model"]}
-            have[c.card_id] = r
+            have[f"{c.card_id}@v{c.version}"] = r
             with LABELS.open("a", encoding="utf-8") as f:
                 f.write(json.dumps(r, ensure_ascii=False) + "\n")
-    rows = list(have.values())
+    rows = [have[k] for k in current if k in have]   # только карточки, которые сейчас первые; прежние версии — в истории файла
     avg = {k: round(sum(r["scores"][k] for r in rows) / len(rows), 2) for k in AXES} if rows else {}
     summary = {"judge": config.EVAL_MODELS["judge"], "cards": len(rows), "axes": AXES, "mean": avg,
                "mean_all": round(sum(avg.values()) / len(avg), 2) if avg else None,
@@ -94,7 +96,7 @@ def main():
                                   sorted(rows, key=lambda r: sum(r["scores"].values()))[:5]],
                "spent_rub_this_run": round(spent, 2)}
     (OUT / "cards_eval.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1), encoding="utf-8")
-    md = [f"# Карточки глазами независимого судьи\n",
+    md = ["# Карточки глазами независимого судьи\n",
           f"Судья: {summary['judge']} (в пайплайне не участвует), карточек: {summary['cards']} — первые по баллу у каждой "
           f"демо-компании. Шкала 1–5. Можно отправить без правок: {summary['send_as_is_share']:.0%}.\n",
           "| Ось | Что проверяется | Средняя |", "|---|---|---|"]
