@@ -79,3 +79,12 @@ def test_rate_question_finds_latest_bank_view():
     from datetime import datetime
     hits = sources.search_alfa("Что Альфа-Банк ждёт по ключевой ставке до конца года", k=5, now=datetime(2026, 10, 21))
     assert any(h.doc == "ALFA-Macro_Insights-Policy_Rate_11Sep" for h in hits[:3]), [h.id for h in hits]
+
+
+def test_terms_thread_safe():
+    """Стеммер snowball не потокобезопасен: API и пересборка карточек зовут поиск из нескольких потоков."""
+    from concurrent.futures import ThreadPoolExecutor
+    text = "Банк России сохранил ключевую ставку, снижение ставок по кредитам откладывается " * 20
+    with ThreadPoolExecutor(8) as ex:
+        res = list(ex.map(lambda _: sources.terms(text), range(200)))
+    assert all(r == res[0] for r in res)

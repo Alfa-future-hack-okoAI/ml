@@ -8,6 +8,7 @@ import argparse
 import os
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from pathlib import Path
 
 os.environ.setdefault("RABBITMQ_ENABLED", "0")
@@ -26,9 +27,13 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--contains", action="append", required=True)
     ap.add_argument("--max-rub", type=float, default=20)
+    ap.add_argument("--company", action="append", help="только эти компании (по умолчанию — все демо)")
+    ap.add_argument("--older-than", help="ISO-время: карточки, построенные позже, не трогать (продолжение прерванного прогона)")
     args = ap.parse_args()
-    demo = set(data.demo_companies())
-    todo = [c for c in store.all_cards() if c.company_id in demo and any(s.lower() in text_of(c) for s in args.contains)]
+    demo = set(args.company or data.demo_companies())
+    since = datetime.fromisoformat(args.older_than) if args.older_than else None
+    todo = [c for c in store.all_cards() if c.company_id in demo and any(s.lower() in text_of(c) for s in args.contains)
+            and not (since and c.created_at >= since)]
     start = llm.spent_today()
     print("к пересборке:", len(todo))
 

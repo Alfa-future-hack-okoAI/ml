@@ -1,5 +1,6 @@
 """Хранилище источников: текст режется на предложения со стабильными ID, по ID проверяются цитаты."""
 import re
+import threading
 from datetime import datetime
 from functools import lru_cache
 
@@ -84,12 +85,14 @@ def alfa_sentences() -> tuple[Sentence, ...]:
     return tuple(out)
 
 
-_stem = snowballstemmer.stemmer("russian")
+_local = threading.local()   # стеммер snowball хранит состояние в объекте: один на поток, иначе IndexError под нагрузкой
 
 
 def terms(text: str) -> list[str]:
     """Слова → основы: без стемминга BM25 не сопоставит «ставке» и «ставки» (нужный отчёт не находился)."""
-    return _stem.stemWords([t.text.lower().replace("ё", "е") for t in tokenize(text) if t.text.isalnum()])
+    if not hasattr(_local, "stem"):
+        _local.stem = snowballstemmer.stemmer("russian")
+    return _local.stem.stemWords([t.text.lower().replace("ё", "е") for t in tokenize(text) if t.text.isalnum()])
 
 
 @lru_cache(maxsize=1)
