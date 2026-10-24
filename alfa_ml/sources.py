@@ -163,15 +163,15 @@ def drop_superseded(sents: list[Sentence]) -> tuple[list[Sentence], list[str]]:
     читаются как текущая позиция. Возвращает (оставшиеся, причины — для трассы)."""
     def topics(s):
         return {t for w in terms(s.text) for t in TOPIC_STEMS if w.startswith(t)}
-    keep, why = [], []
+    old_docs, why = set(), []
     for s in sents:
         newer = next((n for n in sents if n.doc != s.doc and n.published_at and s.published_at
                       and (n.published_at - s.published_at).days >= SUPERSEDE_DAYS and topics(s) & topics(n)), None)
         if newer:
+            old_docs.add(s.doc)
             why.append(f"{s.doc} ({s.published_at:%d.%m.%Y}) — есть свежее: {newer.doc} ({newer.published_at:%d.%m.%Y}), "
                        f"тема {', '.join(sorted(topics(s) & topics(newer)))}")
-        else:
-            keep.append(s)
+    keep = [s for s in sents if s.doc not in old_docs]   # соседние предложения вытесненного отчёта — тот же тезис
     return (keep, sorted(set(why))) if len(keep) >= 2 else (sents, [])
 
 
