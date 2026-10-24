@@ -24,6 +24,8 @@ create table if not exists drafts (draft_id text primary key, kind text, status 
 create table if not exists results (result_id text primary key, key text, json text, ts text);
 create index if not exists results_key on results (key);
 create table if not exists responses (request_id text primary key, json text, ts text);
+create table if not exists role_views (card_id text, version int, role text, json text, ts text,
+                                        primary key (card_id, version, role));
 create table if not exists feedback (card_id text, user_id text, useful int, reason text, ts text, primary key (card_id, user_id));
 """)
 _lock = threading.Lock()
@@ -246,6 +248,21 @@ def save_response(request_id: str, body: dict):
 def response(request_id: str) -> dict | None:
     with _lock:
         row = _db.execute("select json from responses where request_id=?", (request_id,)).fetchone()
+    return json.loads(row[0]) if row else None
+
+
+# ── карточка глазами роли (alfa_ml/roles.py) ──
+def save_role_view(card_id: str, version: int, role: str, view: dict):
+    with _lock:
+        _db.execute("insert or replace into role_views values (?,?,?,?,?)",
+                    (card_id, version, role, json.dumps(view, ensure_ascii=False), _now()))
+        _db.commit()
+
+
+def role_view(card_id: str, version: int, role: str) -> dict | None:
+    with _lock:
+        row = _db.execute("select json from role_views where card_id=? and version=? and role=?",
+                          (card_id, version, role)).fetchone()
     return json.loads(row[0]) if row else None
 
 

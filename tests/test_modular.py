@@ -308,3 +308,24 @@ def test_replay_window_ends_at_latest_card(monkeypatch):
     store.save_article(_art("fresh-no-card", "Новость без карточки", 24 * 30, "key_rate", {"rate_new": 14.0}))
     if latest_card:
         assert store.clock() == datetime.fromisoformat(latest_card)
+
+
+def test_role_view_drops_invented_numbers_and_foreign_sources(monkeypatch):
+    """Надстройка роли: утверждение с числом, которого нет в карточке, или без источника карточки — не показывается."""
+    from alfa_ml import roles
+    from alfa_ml.contracts import Card, Claim, Sentence
+
+    src = Sentence(id="news:x:s1", kind="news", doc="interfax", text="Банк России сохранил ставку 14%.")
+    card = Card(card_id="card_rv", event_id="e", company_id=UID, status="high_risk", level="low", score=0.5,
+                what_happened=[Claim(text="ЦБ сохранил ставку 14%", kind="fact", source_ids=["news:x:s1"])],
+                why_important=[], consequences=[], actions=[], bank_view=[], channels=[], factors=[],
+                sources={src.id: src}, company_features=[], disclaimer="", trace=[], created_at=datetime.now(timezone.utc))
+    p = store.profile("u:rv", "TREASURER")
+    monkeypatch.setattr(pipeline, "ask", lambda *a, **k: ({
+        "for_you": [{"text": "Ставка 14% держит стоимость вашего долга", "source_ids": ["news:x:s1"]},
+                    {"text": "Ставка вырастет до 16%", "source_ids": ["news:x:s1"]},
+                    {"text": "Курс рубля важен", "source_ids": ["alfa:чужой"]}],
+        "actions": [{"text": "Проверьте график платежей", "source_ids": ["news:x:s1"]}]}, {"model": "m"}))
+    v = roles.build(card, p)
+    assert [x["text"] for x in v["forYou"]] == ["Ставка 14% держит стоимость вашего долга"] and len(v["actions"]) == 1
+    assert roles.get(card, p) == v and roles.get(card.model_copy(update={"version": 2}), p) is None

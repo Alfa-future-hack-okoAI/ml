@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 
 import yaml
 
-from alfa_ml import config, data, features, llm, sources, stories, store
+from alfa_ml import config, data, features, llm, roles, sources, stories, store
 from alfa_ml import pipeline as pl
 from alfa_ml import templates as tpl
 from alfa_ml.contracts import AiPreparationRequested, Card, CollectedNews, Profile, ProfileView, Selection
@@ -158,6 +158,9 @@ def prepare(ev: AiPreparationRequested) -> tuple[dict, dict | None]:
                 return out, None
             if not chosen:
                 reason = f"за {ev.selection.lookback_hours} ч нет новостей, связанных с компанией (порог связи {config.MIN_MATCH_SCORE})"
+            for c in cards:                       # роль известна из события — надстройка сразу, к первому показу
+                if roles.get(c, p) is None:
+                    roles.build(c, p)
             res = {"result_id": str(uuid.uuid4()), "generated_at": datetime.now(timezone.utc).isoformat(),
                    "company_id": uid, "role": ev.role, "context_version": ev.context_version, "ml_context_version": ctx_version,
                    "selection": ev.selection.model_dump(), "news_revision": news_revision, "pipeline_version": pv,
@@ -313,6 +316,8 @@ def highlight(v: ProfileView, p: Profile | None = None, position: int | None = N
             "citations": _src_out(c, all_ids),
         },
         "dataUsed": data_used(c, p or (store.profile(v.profile_id) if v.profile_id else None)),
+        # карточка глазами роли читателя: «что это значит для вас» и её действия (alfa_ml/roles.py); null — ещё нет
+        "roleView": roles.get(c, p) if p else None,
         "blocksOrder": v.blocks, "disclaimer": config.DISCLAIMER, "generatedBy": c.generated_by, "card": c.model_dump(mode="json"),
     }
 
@@ -335,6 +340,7 @@ def _one_per_story(vs: list[ProfileView]) -> list[ProfileView]:
 def summary(company_id: str, p: Profile, period: str = "24h") -> dict:
     hours = PERIOD_HOURS.get(period, 24)
     vs = _one_per_story(feed_views(company_id, p, hours))
+    roles.prepare_async([v.card for v in vs[:10]], p)     # недостающие надстройки роли — в фоне, к следующей загрузке
     f = data.context(company_id)[0]
     return {
         "calculatedAt": datetime.now(timezone.utc).isoformat(),
