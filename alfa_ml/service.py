@@ -118,9 +118,11 @@ def prepare(ev: AiPreparationRequested) -> tuple[dict, dict | None]:
                                    "message": "Запись помечена Account-Service как excluded_from_ml (артефакт обезличивания): анализ не выполняется"})
         store.save_response(ev.request_id, out)
         return out, None
-    uid = ev.company_id
     co = ev.context.get("company") or {}
-    store.save_company(uid, co.get("external_id"), ev.context_version, data.raw_from_event(ev.context))
+    # Карточки, профиль и правки — под U_* компании: по нему фронтенд спрашивает ленту, сводку и чат.
+    # С UUID Account-Service карточки из подготовки в ленте не находились. В ответе Account — его UUID.
+    uid = co.get("external_id") or ev.company_id
+    store.save_company(ev.company_id, co.get("external_id"), ev.context_version, data.raw_from_event(ev.context))
     company, ctx_version = data.context(uid)[0], data.context_version(uid)
     p = store.profile(f"{ev.requested_by}:{uid}", ev.role)
     chosen, weak = _pick(ev.selection, uid, company, p)
@@ -377,6 +379,8 @@ def feed(company_id: str, p: Profile, period: str = "24h", scope: str = "company
     arts = store.articles(hours, 1)
     story = stories.group(arts) if collapse else {}
     for a in arts:
+        if a.event_id in p.hidden_events:             # пользователь скрыл новость из ленты («Скрыть из ленты»)
+            continue
         c = cards.get(a.event_id)
         score = c.score if c else (pl.match(a, company_id, company).score if company and a.templates else 0.0)
         if scope == "company" and not c and score < config.MIN_MATCH_SCORE:
@@ -389,14 +393,15 @@ def feed(company_id: str, p: Profile, period: str = "24h", scope: str = "company
                     "status": st, "statusLabel": STATUS_LABELS[st],
                     "rank": points(v.rank) if v else None, "rankRaw": v.rank if v else 0.0,
                     "matchScore": round(score, 3), "cardId": c.card_id if c else None,
-                    "hiddenByProfile": bool(c and not v), "importance": a.importance,
+                    "hiddenByProfile": bool(c and not v), "pinned": a.event_id in p.pinned_events,
+                    "importance": a.importance,
                     "storyId": story.get(a.news_id, {}).get("story_id"), "sameEventWhy": story.get(a.news_id, {}).get("why")})
     if collapse:
         out = _collapse(out)
     if status != "all":
         out = [x for x in out if x["status"] == status]
     out.sort(key=(lambda x: x["publishedAt"] or "") if sort_by == "publishedAt" else
-             (lambda x: (x["rankRaw"], x["matchScore"], x["publishedAt"] or "")), reverse=True)
+             (lambda x: (x["pinned"], x["rankRaw"], x["matchScore"], x["publishedAt"] or "")), reverse=True)
     for i, x in enumerate(out, 1):
         x["position"] = i
     return out
@@ -455,7 +460,13 @@ def apply_ops(p: Profile, ops: list[dict]) -> tuple[Profile, list[str]]:
         elif kind == "min_level" and op.get("value") in LEVELS:
             q.min_level = op["value"]; done.append(f"минимальный уровень — {op['value']}")
         elif kind in ("pin", "hide") and op.get("event_id"):
-            (q.pinned_events if kind == "pin" else q.hidden_events).append(op["event_id"]); done.append(f"{kind} {op['event_id']}")
+            lst = q.pinned_events if kind == "pin" else q.hidden_events
+            if op["event_id"] not in lst:
+                lst.append(op["event_id"]); done.append(f"{kind} {op['event_id']}")
+        elif kind in ("unpin", "unhide") and op.get("event_id"):
+            lst = q.pinned_events if kind == "unpin" else q.hidden_events
+            if op["event_id"] in lst:
+                lst.remove(op["event_id"]); done.append(f"{kind} {op['event_id']}")
     if done:
         q.version = p.version + 1
         store.save_profile(q)

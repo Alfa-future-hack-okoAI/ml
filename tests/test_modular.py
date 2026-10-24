@@ -12,6 +12,7 @@ from alfa_ml.contracts import AiPreparationRequested, ProcessedArticle, TableVal
 
 EVENT = json.loads((config.ROOT / "examples" / "10_ai_preparation_requested.json").read_text(encoding="utf-8"))
 UID = EVENT["company_id"]
+EXT = EVENT["context"]["company"]["external_id"]   # U_*: под ним ML хранит карточки и правки
 
 
 def test_csv_features_have_formula_and_source():
@@ -107,7 +108,8 @@ def test_prepare_answers_by_account_contract(monkeypatch):
     body, res = service.prepare(AiPreparationRequested(**EVENT))
     jsonschema.validate(body, FINISHED_SCHEMA)
     assert body["event_type"] == "company.ai-preparation.completed" and body["request_id"] == EVENT["request_id"]
-    assert res["card_ids"] == [f"card_n-prep_{UID}"]
+    assert body["company_id"] == UID                                 # Account получает свой UUID
+    assert res["card_ids"] == [f"card_n-prep_{EXT}"] and res["company_id"] == EXT
     shown = service.render_result(res, EVENT["requested_by"])
     assert shown["profile"]["preset"] == "CFO" and 1 <= shown["highlights"][0]["rank"] <= 10
     used = shown["highlights"][0]["dataUsed"]
@@ -117,11 +119,11 @@ def test_prepare_answers_by_account_contract(monkeypatch):
     ev2 = {**EVENT, "event_id": str(uuid.uuid4()), "request_id": str(uuid.uuid4())}
     body2, _ = service.prepare(AiPreparationRequested(**ev2))          # новый запрос, тот же смысл — тот же result_id
     assert body2["result"]["result_id"] == body["result"]["result_id"] and body2["event_id"] != body["event_id"]
-    service.apply_company_ops(UID, [{"op": "set_company_field", "field": "seasonality", "value": "Summer/Spring_Peak"}], by="test")
+    service.apply_company_ops(EXT, [{"op": "set_company_field", "field": "seasonality", "value": "Summer/Spring_Peak"}], by="test")
     ev3 = {**EVENT, "event_id": str(uuid.uuid4()), "request_id": str(uuid.uuid4())}
     body3, _ = service.prepare(AiPreparationRequested(**ev3))          # пользователь уточнил данные — новый результат
     assert body3["result"]["result_id"] != body["result"]["result_id"] and len(built) == 2
-    assert "пик весной и летом" in data.context(UID)[1][f"user:{UID}:seasonality"].text   # код → подпись
+    assert "пик весной и летом" in data.context(EXT)[1][f"user:{EXT}:seasonality"].text   # код → подпись
 
 
 def test_ml_context_and_excluded_company():
@@ -256,3 +258,22 @@ def test_regenerate_without_model_returns_summary(monkeypatch):
     monkeypatch.setattr(config, "LLM_MODE", "replay")
     r = TestClient(app).post("/api/news/summary/regenerate", json={"companyId": data.demo_companies()[0], "period": "24h"})
     assert r.status_code == 200 and {"counters", "highlights", "company"} <= set(r.json())
+
+
+def test_feed_actions_hide_and_pin():
+    """Меню новости: «скрыть» убирает её из ленты пользователя, «вернуть» — возвращает; у другого пользователя без изменений."""
+    from fastapi.testclient import TestClient
+
+    from alfa_ml.api import app
+
+    c = TestClient(app)
+    uid = data.demo_companies()[0]
+    store.save_article(_art("n-hide", "Банк России сохранил ключевую ставку", 0, "key_rate", {"rate_new": 14.0}))
+    ids = lambda user: [x["id"] for x in c.get("/api/news/feed", params={"companyId": uid, "userId": user, "period": "30d",
+                                                                          "scope": "all", "collapse": False}).json()]
+    assert "n-hide" in ids("u1")
+    r = c.post("/api/news/feed/actions", json={"companyId": uid, "userId": "u1", "eventId": "n-hide", "action": "hide"})
+    assert r.status_code == 200 and r.json()["applied"]
+    assert "n-hide" not in ids("u1") and "n-hide" in ids("u2")
+    c.post("/api/news/feed/actions", json={"companyId": uid, "userId": "u1", "eventId": "n-hide", "action": "unhide"})
+    assert "n-hide" in ids("u1")

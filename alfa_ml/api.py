@@ -5,6 +5,7 @@ import os
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+from typing import Literal
 
 import uvicorn
 from fastapi import Body, FastAPI, Header, HTTPException, Request
@@ -45,6 +46,12 @@ def _no_model(request: Request, e: llm.LLMError):
     """Модель недоступна: нет ключа (replay после дедлайна), обрыв провайдера, кончился бюджет. Готовое — из кэша и БД."""
     return JSONResponse(status_code=503, content={"detail": f"Модель сейчас недоступна, новые разборы и ответы чата не строятся "
                                                             f"(режим {config.LLM_MODE}). Готовые карточки и лента работают. {e}"})
+
+
+def _cid(company_id: str) -> str:
+    """UUID компании из Account-Service → её U_*: под ним ML хранит карточки, профили и правки. U_* — как есть."""
+    raw = store.company_raw(company_id)
+    return (raw or {}).get("external_id") or company_id
 
 
 def _profile(profile_id: str | None, role: str, company_id: str, user_id: str | None = None):
@@ -112,11 +119,13 @@ def get_news(news_id: str):
                      "Полная карточка — GET /v1/cards/{cardId}.")
 def feed(company_id: str, role: str = "CEO", user_id: str | None = None, profile_id: str | None = None, period: str = "24h",
          scope: str = "company", status: str = "all", sort_by: str = "rank", collapse: bool = True):
+    company_id = _cid(company_id)
     return service.feed(company_id, _profile(profile_id, role, company_id, user_id), period, scope, status, sort_by, collapse)
 
 
 @app.get("/v1/summary", summary="Сводка: счётчики и карточки «самое важное» (форма GET /api/news/summary)")
 def summary(company_id: str, role: str = "CEO", user_id: str | None = None, profile_id: str | None = None, period: str = "24h"):
+    company_id = _cid(company_id)
     return service.summary(company_id, _profile(profile_id, role, company_id, user_id), period)
 
 
@@ -180,6 +189,7 @@ class ChatIn(BaseModel):
 
 @app.post("/v1/chat", summary="Чат: вопрос с цитатами, изменение профиля, данных компании, карточки, шаблонов (форма POST /api/ai/chat)")
 def chat(m: ChatIn):
+    m = m.model_copy(update={"companyId": _cid(m.companyId)})
     card_id = m.contextCardId or (f"card_{m.contextFeedItemId}_{m.companyId}" if m.contextFeedItemId else None)
     if card_id and not store.card(card_id):
         card_id = None
@@ -208,7 +218,29 @@ class RegenerateIn(BaseModel):
 
 @app.post("/api/news/summary/regenerate", summary="Достроить карточки по главным новостям периода и вернуть сводку (как GET /api/news/summary)")
 def front_regenerate(m: RegenerateIn):
-    return service.regenerate(m.companyId, _profile(None, m.role, m.companyId, m.userId), m.period)
+    cid = _cid(m.companyId)
+    return service.regenerate(cid, _profile(None, m.role, cid, m.userId), m.period)
+
+
+class FeedActionIn(BaseModel):
+    companyId: str
+    userId: str
+    eventId: str                              # id новости из ленты
+    action: Literal["hide", "unhide", "pin", "unpin"]
+    role: str = "CEO"
+
+
+@app.post("/api/news/feed/actions", summary="Меню новости в ленте: скрыть / вернуть / отметить как важное / снять отметку",
+          description="Меняет профиль показа «<userId>:<companyId>» (как PATCH /v1/profiles); скрытая новость пропадает из ленты, "
+                      "отмеченная — поднимается наверх.")
+def front_feed_action(m: FeedActionIn):
+    p, done = service.apply_ops(_profile(None, m.role, _cid(m.companyId), m.userId), [{"op": m.action, "event_id": m.eventId}])
+    return {"profileVersion": p.version, "applied": done}
+
+
+@app.post("/api/news/feedback", summary="= POST /v1/feedback: «полезно / не полезно» под карточкой")
+def front_feedback(f: FeedbackIn):
+    return feedback(f)
 
 
 @app.post("/api/ai/chat", summary="= POST /v1/chat в форме front-api.md")
