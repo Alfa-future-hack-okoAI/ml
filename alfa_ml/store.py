@@ -34,13 +34,14 @@ def _now():
 
 
 def clock() -> datetime:
-    """От какого момента считать окно ленты («за 24 часа», «за неделю»). В replay — от последней новости снапшота:
-    после дедлайна новых новостей нет, и окно от текущей даты было бы пустым. AS_OF задаёт момент явно."""
+    """От какого момента считать окно ленты («за 24 часа», «за неделю»). В replay — от самой свежей новости, по которой
+    есть карточка: после дедлайна карточки моделью не строятся, а News-Collector продолжает приносить новости —
+    окно от последней новости или от текущей даты ушло бы туда, где карточек нет. AS_OF задаёт момент явно."""
     if config.AS_OF:
         return datetime.fromisoformat(config.AS_OF)
     if config.LLM_MODE == "replay":
         with _lock:
-            row = _db.execute("select max(published_at) from articles").fetchone()
+            row = _db.execute("select max(published_at) from cards").fetchone()
         if row and row[0]:
             return datetime.fromisoformat(row[0])
     return datetime.now(timezone.utc)

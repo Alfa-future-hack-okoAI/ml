@@ -277,3 +277,34 @@ def test_feed_actions_hide_and_pin():
     assert "n-hide" not in ids("u1") and "n-hide" in ids("u2")
     c.post("/api/news/feed/actions", json={"companyId": uid, "userId": "u1", "eventId": "n-hide", "action": "unhide"})
     assert "n-hide" in ids("u1")
+
+
+def test_rebuild_without_model_keeps_model_card(monkeypatch):
+    """После дедлайна пересборка (вход, «отчёт за период», смена контекста) не заменяет карточку модели карточкой
+    правил; с новым уточнением пользователя — заменяет, потому что прежняя карточка ему уже не отвечает."""
+    from alfa_ml import llm
+    from alfa_ml.contracts import CollectedNews
+
+    def no_model(*a, **k):
+        raise llm.LLMError("нет ключа")
+    monkeypatch.setattr(pipeline, "ask", no_model)
+    news = CollectedNews(id="keep-1", source="manual", external_id="keep-1", title="ЦБ повысил ключевую ставку до 16%",
+                         content="Банк России повысил ключевую ставку до 16% годовых. Регулятор указал на рост инфляции.",
+                         published_at=datetime.now(timezone.utc))
+    a = pipeline.process_article(news)
+    uid = data.demo_companies()[0]
+    llm_card = pipeline.build_card(a, uid).model_copy(update={"generated_by": "llm", "version": 4})
+    assert pipeline.build_card(a, uid, prev=llm_card) is llm_card
+    again = pipeline.build_card(a, uid, instruction="подробнее про кредит", prev=llm_card)
+    assert again.generated_by == "rules" and again.version == 5
+
+
+def test_replay_window_ends_at_latest_card(monkeypatch):
+    """В replay окно ленты считается от самой свежей новости с карточкой, а не от последней собранной новости."""
+    monkeypatch.setattr(config, "LLM_MODE", "replay")
+    monkeypatch.setattr(config, "AS_OF", "")
+    with store._lock:
+        latest_card = store._db.execute("select max(published_at) from cards").fetchone()[0]
+    store.save_article(_art("fresh-no-card", "Новость без карточки", 24 * 30, "key_rate", {"rate_new": 14.0}))
+    if latest_card:
+        assert store.clock() == datetime.fromisoformat(latest_card)

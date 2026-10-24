@@ -32,7 +32,7 @@ uv sync && uv run python -X utf8 -m alfa_ml.api     # или: docker compose up 
 
 | Переменная | По умолчанию | Что задаёт |
 |---|---|---|
-| `LLM_API_KEY` | — | ключ команды к прокси моделей. Без ключа — режим replay: лента, сводка и карточки из `snapshot/`, новые разборы и чат отвечают 503 |
+| `LLM_API_KEY` | — | ключ команды к прокси моделей. Без ключа — режим replay: лента, сводка и карточки из `snapshot/`, новые разборы — по ключевым словам, карточки — правилами, чат — поиском по источникам |
 | `AS_OF` | — | от какого момента считать окно ленты; в replay по умолчанию — последняя новость снапшота |
 | `RABBITMQ_URL` | `amqp://news:news_local@localhost:25672/news` | брокер News-Collector |
 | `ACCOUNT_RABBITMQ_URL` | `amqp://account:demo-account-rabbit-password@localhost:25674/account` | брокер Account-Service (другой vhost, другое соединение) |
@@ -171,7 +171,7 @@ uv sync && uv run python -X utf8 -m alfa_ml.api     # или: docker compose up 
 | `rank` | 1–10; в [src/types/news.ts](https://github.com/Alfa-future-hack-okoAI/frontend/blob/main/src/types/news.ts) в комментарии «1–5» | фронтенд |
 | `reasoningBasis.sourceCitations` | строки, как в типах фронтенда; подробности — в `details.citations` | — |
 | `type: alfa_analytics` в ленте | отчёты Альфа-Банка в ленту не попадают, только как источники внутри карточек | обсудить |
-| Проверка доступа к `result_id` и компании | ML не проверяет JWT: доверяет шлюзу или Account | бэкенд |
+| Проверка доступа к `result_id` и компании | токен проверяет nginx фронтенда (`auth_request` в Account); принадлежность компании пользователю — никто | бэкенд и шлюз |
 | Business-Impact-Service | репозиторий пуст; результаты хранит ML (SQLite в `state/`) | Baben |
 | Склейка дублей новостей | эвристика без LLM ([stories.py](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/stories.py)): общий шаблон + совпали ключевые поля его таблицы + 24 ч. На 736 новостях склеено 19 пересказов в 6 сюжетов, ложных склеек при ручном просмотре не найдено; полнота не измерена | ML |
 
