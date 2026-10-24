@@ -11,7 +11,7 @@ from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-from alfa_ml import config, data, features, llm, service, store
+from alfa_ml import config, data, features, llm, quality, service, store
 from alfa_ml import templates as tpl
 from alfa_ml.contracts import AiPreparationRequested, CollectedNews
 
@@ -50,6 +50,12 @@ def _no_model(request: Request, e: llm.LLMError):
 def _profile(profile_id: str | None, role: str, company_id: str, user_id: str | None = None):
     """Профиль показа: у пользователя Account — «<userId>:<companyId>», как в событии подготовки."""
     return store.profile(profile_id or (f"{user_id}:{company_id}" if user_id else f"{company_id}:{role}"), role)
+
+
+@app.get("/v1/quality", summary="Мониторинг качества: проверки карточек, позиция банка, время, расход LLM, офлайн-оценка ленты",
+         description="Что значит каждое поле и какие пороги — docs/QUALITY.md")
+def quality_report():
+    return quality.report()
 
 
 @app.get("/health")

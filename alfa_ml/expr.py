@@ -5,7 +5,11 @@ c — признаки компании, t — таблица из новост�
 """
 import re
 
-from simpleeval import EvalWithCompoundTypes
+from simpleeval import (EvalWithCompoundTypes, FeatureNotAvailable, FunctionNotDefined, IterableTooLong, NameNotDefined,
+                        NumberTooHigh)
+
+# Что песочница запрещает всегда, а не из-за пустых данных: при проверке шаблона или признака это отказ.
+FORBIDDEN = (FunctionNotDefined, FeatureNotAvailable, NumberTooHigh, IterableTooLong, NameNotDefined)
 
 # Раздел ОКВЭД (буква) по первым двум цифрам кода.
 _SECTIONS = [(1, 3, "A"), (5, 9, "B"), (10, 33, "C"), (35, 35, "D"), (36, 39, "E"), (41, 43, "F"),

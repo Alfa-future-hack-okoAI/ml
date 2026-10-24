@@ -35,8 +35,8 @@ def _parse_json(text: str) -> dict:
 
 def ask_json(role: str, system: str, user: str, *, retries: int = 3) -> tuple[dict, dict]:
     """Возвращает (JSON-ответ, метаданные вызова для трассировки)."""
-    model = config.MODELS[role]
-    reasoning = config.REASONING[role]
+    model = config.MODELS.get(role) or config.EVAL_MODELS[role]
+    reasoning = config.REASONING.get(role, False)
     k = _key(model + ("+r" if reasoning else ""), system, user)
     with _lock:
         row = _db.execute("select response, cost from cache where k=?", (k,)).fetchone()
@@ -74,3 +74,10 @@ def spent_today() -> float:
     with _lock:
         row = _db.execute("select coalesce(sum(cost),0) from cache where ts > ?", (time.time() - 86400,)).fetchone()
     return row[0]
+
+
+def spend_by_model() -> dict:
+    """Ответов в кэше и рублей по моделям за всё время (кэш хранит и цену каждого живого вызова)."""
+    with _lock:
+        rows = _db.execute("select model, count(*), coalesce(sum(cost),0) from cache group by model").fetchall()
+    return {m: {"calls": n, "rub": round(c, 2), "rub_per_call": round(c / n, 3) if n else None} for m, n, c in rows}

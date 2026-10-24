@@ -95,6 +95,12 @@ def card(card_id: str) -> Card | None:
     return Card.model_validate_json(row[0]) if row else None
 
 
+def all_cards() -> list[Card]:
+    with _lock:
+        rows = _db.execute("select json from cards").fetchall()
+    return [Card.model_validate_json(r[0]) for r in rows]
+
+
 def cards(company_id: str, since_hours: int = 72) -> list[Card]:
     since = (clock() - timedelta(hours=since_hours)).isoformat()
     with _lock:

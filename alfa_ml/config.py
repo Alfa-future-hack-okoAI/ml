@@ -29,6 +29,10 @@ MODELS = {
 # поэтому для чата рассуждения включены по умолчанию.
 REASONING = {role: os.environ.get(f"REASONING_{role.upper()}", "on" if role == "chat" else "off") == "on" for role in MODELS}
 
+# Модели только для оценки качества (tools/eval_*.py): в пайплайне не участвуют, поэтому не оценивают свою работу.
+# Отдельно от MODELS, чтобы не менять pipeline_version.
+EVAL_MODELS = {"judge": os.environ.get("MODEL_JUDGE", "moonshotai/kimi-k2.6")}
+
 DATA_DIR = Path(os.environ.get("DATA_DIR", ROOT / "От организаторов данные для участников"))
 ANALYTICS_DIR = Path(os.environ.get("ANALYTICS_DIR", ROOT / "аналитика_md"))
 TEMPLATES_DIR = Path(os.environ.get("TEMPLATES_DIR", ROOT / "templates"))

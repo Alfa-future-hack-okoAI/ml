@@ -95,7 +95,7 @@ def validate(text: str) -> Template:
                 raise ValueError(f"выражение «{e}»: {var}.{attr} не существует; доступны: {', '.join(sorted(known[var]))}")
         try:
             evaluate(e, {"buyers": {}, "suppliers": {}}, {}, {}, {})
-        except (SyntaxError, NameError) as err:
+        except (SyntaxError, NameError, *expr_mod.FORBIDDEN) as err:   # open(), __import__, 9**9**9 — запрещены песочницей
             raise ValueError(f"выражение «{e}»: {err}")
         except Exception:
             pass   # на пустых данных выражение может упасть по типам — синтаксис при этом верный

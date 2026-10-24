@@ -15,7 +15,7 @@ from pydantic import BaseModel
 
 from alfa_ml import config
 from alfa_ml.contracts import FeatureValue, Sentence
-from alfa_ml.expr import SECTION_NAMES, evaluate, refs
+from alfa_ml.expr import FORBIDDEN, SECTION_NAMES, evaluate, refs
 
 FEATURES_DIR = config.ROOT / "features"          # командные признаки
 USER_FILE = config.USER_FEATURES_FILE              # добавленные пользователями (через чат или API) — не в git
@@ -142,7 +142,7 @@ def validate(text: str, raw_fields: set[str]) -> Feature:
             raise ValueError(f"в формуле признака доступны только r. и f., а не {var}.")
     try:
         evaluate(ft.expr, r={}, f={})
-    except (SyntaxError, NameError) as e:
+    except (SyntaxError, NameError, *FORBIDDEN) as e:   # open(), __import__, 9**9**9 — запрещено песочницей
         raise ValueError(f"формула «{ft.expr}»: {e}")
     except Exception:
         pass
