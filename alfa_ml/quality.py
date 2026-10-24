@@ -50,7 +50,7 @@ def health(cards: list[Card]) -> dict:
 def report() -> dict:
     cards = store.all_cards()
     out = {"llm_mode": config.LLM_MODE, "llm_spent_rub_24h": round(llm.spent_today(), 2),
-           "llm_by_model": llm.spend_by_model(), "pipeline": health(cards)}
+           "llm_by_model": llm.spend_by_model(), "pipeline": health(cards), "feedback_30d": store.feedback_stats()}
     if EVAL_FILE.exists():
         out["ranking_eval"] = json.loads(EVAL_FILE.read_text(encoding="utf-8"))
     return out

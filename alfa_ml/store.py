@@ -24,6 +24,7 @@ create table if not exists drafts (draft_id text primary key, kind text, status 
 create table if not exists results (result_id text primary key, key text, json text, ts text);
 create index if not exists results_key on results (key);
 create table if not exists responses (request_id text primary key, json text, ts text);
+create table if not exists feedback (card_id text, user_id text, useful int, reason text, ts text, primary key (card_id, user_id));
 """)
 _lock = threading.Lock()
 
@@ -245,3 +246,20 @@ def response(request_id: str) -> dict | None:
     with _lock:
         row = _db.execute("select json from responses where request_id=?", (request_id,)).fetchone()
     return json.loads(row[0]) if row else None
+
+
+# ── обратная связь по карточкам: «полезно / не полезно» с причиной (мониторинг качества, docs/QUALITY.md) ──
+def save_feedback(card_id: str, user_id: str, useful: bool, reason: str | None):
+    """Одна оценка на пару карточка × пользователь: повторная — заменяет прежнюю."""
+    with _lock:
+        _db.execute("insert or replace into feedback values (?,?,?,?,?)", (card_id, user_id, int(useful), reason, _now()))
+        _db.commit()
+
+
+def feedback_stats(since_hours: int = 24 * 30) -> dict:
+    since = (datetime.now(timezone.utc) - timedelta(hours=since_hours)).isoformat()
+    with _lock:
+        rows = _db.execute("select useful, reason from feedback where ts>=?", (since,)).fetchall()
+    bad = [r for u, r in rows if not u]
+    return {"votes": len(rows), "useful_share": round(sum(u for u, _ in rows) / len(rows), 3) if rows else None,
+            "not_useful_reasons": {r: bad.count(r) for r in sorted(set(bad), key=lambda x: (x is None, x or ""))}}

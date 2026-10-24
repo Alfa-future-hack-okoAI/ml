@@ -52,6 +52,25 @@ def _profile(profile_id: str | None, role: str, company_id: str, user_id: str | 
     return store.profile(profile_id or (f"{user_id}:{company_id}" if user_id else f"{company_id}:{role}"), role)
 
 
+FEEDBACK_REASONS = ("не про мой бизнес", "уже знал", "неточный вывод", "непонятно", "нет действия")
+
+
+class FeedbackIn(BaseModel):
+    cardId: str
+    userId: str
+    useful: bool
+    reason: str | None = None     # для «не полезно»: одна из FEEDBACK_REASONS или свой текст
+
+
+@app.post("/v1/feedback", summary="Оценка карточки пользователем: полезно / не полезно и причина (идёт в /v1/quality)",
+          description="Причины для кнопок: " + "; ".join(FEEDBACK_REASONS) + ". Повторная оценка того же пользователя заменяет прежнюю.")
+def feedback(f: FeedbackIn):
+    if not store.card(f.cardId):
+        raise HTTPException(404, f"карточки {f.cardId} нет")
+    store.save_feedback(f.cardId, f.userId, f.useful, (f.reason or "")[:200] or None)
+    return {"ok": True}
+
+
 @app.get("/v1/quality", summary="Мониторинг качества: проверки карточек, позиция банка, время, расход LLM, офлайн-оценка ленты",
          description="Что значит каждое поле и какие пороги — docs/QUALITY.md")
 def quality_report():

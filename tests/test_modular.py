@@ -197,3 +197,20 @@ def test_stories_merge_same_event_by_template_table_not_by_topic():
     assert g["a"]["story_id"] == g["b"]["story_id"] == "a" and "rate_new=14.0" in g["b"]["why"]
     assert "c" not in g and "d" not in g and "e" not in g
     assert g["g"]["story_id"] == "f" and "почти тот же текст" in g["g"]["why"]
+
+
+def test_feedback_counts_in_quality_report():
+    from fastapi.testclient import TestClient
+
+    from alfa_ml.api import app
+    from alfa_ml.contracts import Card
+    c = TestClient(app)
+    assert c.post("/v1/feedback", json={"cardId": "нет", "userId": "u", "useful": True}).status_code == 404
+    card = Card(card_id="card_fb", event_id="e", company_id=UID, status="high_risk", level="low", score=0.5,
+                what_happened=[], why_important=[], consequences=[], actions=[], bank_view=[], channels=[], factors=[],
+                sources={}, disclaimer="d", trace=[], created_at=datetime.now(timezone.utc))
+    store.save_card(card, None)
+    for u, useful, why in (("u1", True, None), ("u2", False, "уже знал"), ("u2", False, "не про мой бизнес")):
+        assert c.post("/v1/feedback", json={"cardId": "card_fb", "userId": u, "useful": useful, "reason": why}).json()["ok"]
+    fb = c.get("/v1/quality").json()["feedback_30d"]
+    assert fb["votes"] == 2 and fb["useful_share"] == 0.5 and fb["not_useful_reasons"] == {"не про мой бизнес": 1}
