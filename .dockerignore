@@ -1,0 +1,12 @@
+# В образ идёт только то, что копирует Dockerfile: локальные state/, данные и соседние репозитории — нет
+*
+!pyproject.toml
+!uv.lock
+!alfa_ml
+!templates
+!features
+!profiles
+!prompts
+!аналитика_md
+!snapshot
+**/__pycache__

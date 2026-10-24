@@ -1,6 +1,7 @@
 # Белый список: в репозиторий идёт только перечисленное ниже
 /*
 !/.gitignore
+!/.dockerignore
 !/.env.example
 !/.python-version
 !/README.md
