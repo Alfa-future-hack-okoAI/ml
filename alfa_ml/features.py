@@ -157,7 +157,9 @@ def save(ft: Feature) -> Feature:
     items = yaml.safe_load(path.read_text(encoding="utf-8")) if path.exists() else []
     items = items or []
     old = next((x for x in load_all() if x.name == ft.name), None)
-    if old and old.author == "team" and ft.author != "team":
+    if ft.author == "team":    # командные признаки — только файлами features/*.yaml в репозитории, через ревью
+        raise ValueError("командный признак нельзя добавить через API: только файлом в features/")
+    if old and old.author == "team":
         raise ValueError(f"признак «{ft.name}» задан командой; выберите другое имя")
     ft = ft.model_copy(update={"version": (old.version + 1) if old else 1})
     hist = config.STATE_DIR / "user_features_history"

@@ -46,6 +46,8 @@ STATE_DIR.mkdir(parents=True, exist_ok=True)
 SNAPSHOT_DIR = Path(os.environ.get("SNAPSHOT_DIR", ROOT / "snapshot"))
 LLM_MODE = "live" if LLM_API_KEY else "replay"
 AS_OF = os.environ.get("AS_OF", "")   # ISO-время, от которого считается окно ленты; пусто — сейчас (в replay — снапшот)
+# Командные шаблоны через HTTP меняются только с заголовком X-Admin-Token; пусто — нельзя вовсе (только файлами в репозитории)
+ADMIN_TOKEN = os.environ.get("ML_ADMIN_TOKEN", "")
 for _name in ("ml.sqlite", "llm_cache.sqlite"):
     if not (STATE_DIR / _name).exists() and (SNAPSHOT_DIR / f"{_name}.gz").exists():
         with gzip.open(SNAPSHOT_DIR / f"{_name}.gz") as _src, open(STATE_DIR / _name, "wb") as _dst:

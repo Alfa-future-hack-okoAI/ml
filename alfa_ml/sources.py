@@ -44,15 +44,25 @@ _MONTHS = {m: i for i, m in enumerate(["января", "февраля", "мар
                                        "августа", "сентября", "октября", "ноября", "декабря"], start=1)}
 
 
+_EN_MONTHS = {m: i for i, m in enumerate(["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"], 1)}
+
+
 def _doc_date(first_page: str, doc: str) -> datetime | None:
-    """Дата отчёта: «11 сентября 2026» на первой странице, иначе дата в имени файла (14092026, 15Apr2021)."""
-    m = re.search(r"(\d{1,2}) (" + "|".join(_MONTHS) + r") (20\d\d)", first_page)
-    if m:
-        return datetime(int(m.group(3)), _MONTHS[m.group(2)], int(m.group(1)))
+    """Дата отчёта. Порядок: дата в имени файла (14092026), месяц по-английски в имени (15Apr2021, Gold_digest_August26),
+    первая дата на первой странице не позже сегодняшней. Раньше дата страницы шла первой — и «Бонд Бриф» от 14.09.2026
+    получал 17.09.2031: так на странице записан срок погашения ОФЗ-26218."""
     m = re.search(r"(\d{2})(\d{2})(20\d\d)", doc)
     if m:
         return datetime(int(m.group(3)), int(m.group(2)), int(m.group(1)))
-    m = re.search(r"(20\d\d)", doc) or re.search(r"(20\d\d)", first_page)
+    m = re.search(r"(\d{1,2})?(" + "|".join(_EN_MONTHS) + r")[a-z]*_?(\d{2,4})", doc.lower())
+    if m:
+        year = int(m.group(3)) + (2000 if len(m.group(3)) == 2 else 0)
+        return datetime(year, _EN_MONTHS[m.group(2)], int(m.group(1) or 1))
+    for m in re.finditer(r"(\d{1,2}) (" + "|".join(_MONTHS) + r") (20\d\d)", first_page):
+        d = datetime(int(m.group(3)), _MONTHS[m.group(2)], int(m.group(1)))
+        if d <= datetime.now():
+            return d
+    m = re.search(r"(20\d\d)", doc)
     return datetime(int(m.group(1)), 1, 1) if m else None
 
 

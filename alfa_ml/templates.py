@@ -107,14 +107,15 @@ def validate(text: str) -> Template:
     return t
 
 
-def save(text: str, author: str | None = None, scope: list[str] | None = None) -> Template:
-    """Сохранить шаблон новой версией; прежняя версия — в templates/_history/."""
+def save(text: str, author: str, scope: list[str] | None = None) -> Template:
+    """Сохранить шаблон новой версией; прежняя версия — в templates/_history/.
+    Автора задаёт вызывающий код, а не поле author в присланном YAML: «team» — только с админ-токеном (api.py)."""
     t = validate(text)
     old = load_all().get(t.id)
-    if old and old.author == "team" and author and author != "team":
+    if old and old.author == "team" and author != "team":
         raise ValueError(f"шаблон «{t.id}» принадлежит команде; выберите другой id")
-    t = t.model_copy(update={"version": max(t.version, old.version + 1) if old else t.version,
-                             **({"author": author} if author else {}), **({"scope": scope} if scope is not None else {})})
+    t = t.model_copy(update={"version": max(t.version, old.version + 1) if old else t.version, "author": author,
+                             **({"scope": scope} if scope is not None else {})})
     folder = config.TEMPLATES_DIR if t.author == "team" else config.USER_TEMPLATES_DIR
     if old:
         hist = folder / "_history"

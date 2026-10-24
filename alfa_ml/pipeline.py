@@ -258,10 +258,10 @@ def build_card(a: ProcessedArticle, uid: str, instruction: str | None = None, pr
                 elif not cl.source_ids:
                     feedback.append(f"«{cl.text[:80]}»: у вывода нет источников")
         tr.add("check_quotes", t0, f"замечаний: {len(feedback)}", status="ok" if not feedback else "revised",
-               issues=feedback)
+               issues=list(feedback))   # копия: дальше в feedback дописывает проверка опоры
 
         # проверка 2 — LLM другой модели: подтверждают ли источники утверждения
-        t0 = time.time()
+        t0, n_quote = time.time(), len(feedback)
         flat = [c for k in blocks for c in blocks[k]]
         try:
             used = sorted({i for c in flat for i in c.source_ids})
@@ -274,7 +274,8 @@ def build_card(a: ProcessedArticle, uid: str, instruction: str | None = None, pr
                     if not flat[i].grounded:
                         feedback.append(f"«{flat[i].text[:80]}»: не подтверждается источниками — {v.get('reason', '')}")
             tr.add("check_grounding", t0, f"не подтверждено: {sum(1 for c in flat if c.grounded is False)}",
-                   status="ok" if all(c.grounded is not False for c in flat) else "revised", model=meta["model"])
+                   status="ok" if all(c.grounded is not False for c in flat) else "revised", model=meta["model"],
+                   issues=feedback[n_quote:])
         except llm.LLMError as e:
             tr.add("check_grounding", t0, "проверка недоступна — карточка пропущена без неё", status="error", error=str(e))
         # доработка может выйти хуже исходника — оставляем версию с меньшим числом замечаний

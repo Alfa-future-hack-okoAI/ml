@@ -88,3 +88,13 @@ def test_terms_thread_safe():
     with ThreadPoolExecutor(8) as ex:
         res = list(ex.map(lambda _: sources.terms(text), range(200)))
     assert all(r == res[0] for r in res)
+
+
+def test_bank_report_dates():
+    """Регрессия: «Бонд Бриф» от 14.09.2026 получал 17.09.2031 (срок погашения ОФЗ на первой странице)."""
+    d = {s.doc: s.published_at for s in sources.alfa_sentences()}
+    assert d["Бонд_Бриф_14092026"].date().isoformat() == "2026-09-14"
+    assert d["Gold_digest_August26"].strftime("%Y-%m") == "2026-08"
+    assert d["ALFA_Russian_Steels_1К21PreviewUpdate_15Apr2021"].date().isoformat() == "2021-04-15"
+    from datetime import datetime
+    assert all(v is None or v <= datetime.now() for v in d.values())

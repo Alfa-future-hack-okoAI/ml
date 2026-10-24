@@ -7,7 +7,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 
 import uvicorn
-from fastapi import Body, FastAPI, HTTPException, Request
+from fastapi import Body, FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
@@ -225,10 +225,21 @@ def templates():
     return tpl.load_all()
 
 
+def _author(author: str | None, token: str | None) -> str:
+    """Кто пишет шаблон или признак по HTTP. «team» — только с верным X-Admin-Token (ML_ADMIN_TOKEN), иначе 403."""
+    if author == "team":
+        if config.ADMIN_TOKEN and token == config.ADMIN_TOKEN:
+            return "team"
+        raise HTTPException(403, "командные шаблоны и признаки меняются файлами в репозитории или с админ-токеном")
+    return author if (author or "").startswith("user:") else f"user:{author or 'anonymous'}"
+
+
 @app.post("/v1/templates", summary="Добавить или заменить шаблон (YAML). Проверяются схема, выражения и имена признаков")
-def add_template(yaml_text: str = Body(..., media_type="text/plain"), author: str | None = None, company_id: str | None = None):
+def add_template(yaml_text: str = Body(..., media_type="text/plain"), author: str | None = None, company_id: str | None = None,
+                 x_admin_token: str | None = Header(None)):
+    who = _author(author, x_admin_token)
     try:
-        return tpl.save(yaml_text, author=author, scope=[company_id] if company_id else None)
+        return tpl.save(yaml_text, author=who, scope=[company_id] if company_id else None)
     except Exception as e:
         raise HTTPException(422, str(e))
 
@@ -239,10 +250,11 @@ def feature_registry():
 
 
 @app.post("/v1/features", summary="Добавить признак (YAML). Проверяются формула и имена полей")
-def add_feature(yaml_text: str = Body(..., media_type="text/plain"), author: str = "user", company_id: str | None = None):
+def add_feature(yaml_text: str = Body(..., media_type="text/plain"), author: str | None = None, company_id: str | None = None):
+    who = _author(author, None)              # признаки команды — только файлами features/*.yaml
     try:
         ft = features.validate(yaml_text, data.RAW_FIELDS)
-        return features.save(ft.model_copy(update={"author": author, "scope": [company_id] if company_id else ft.scope}))
+        return features.save(ft.model_copy(update={"author": who, "scope": [company_id] if company_id else ft.scope}))
     except Exception as e:
         raise HTTPException(422, str(e))
 
@@ -275,6 +287,7 @@ def company(company_id: str):
 @app.post("/v1/companies/{company_id}/overrides",
           summary="Уточнить данные компании: set_company_field / add_company_note / revert. Исходные данные не меняются")
 def company_overrides(company_id: str, ops: list[dict] = Body(...), by: str = "user"):
+    by = by if by.startswith("user") else f"user:{by}"     # правка о компании всегда пользовательская, не «данные»
     return {"applied": service.apply_company_ops(company_id, ops, by), "company": service.company_view(company_id)}
 
 

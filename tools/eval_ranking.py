@@ -18,6 +18,7 @@ from pathlib import Path
 
 os.environ.setdefault("RABBITMQ_ENABLED", "0")
 os.environ.setdefault("ACCOUNT_RABBITMQ_ENABLED", "0")
+os.environ.setdefault("AS_OF", "2026-10-24T05:00:00+00:00")   # окно новостей фиксировано: пул тот же в любой день и без ключа
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from alfa_ml import config, data, llm, stories, store  # noqa: E402
 from alfa_ml import pipeline as pl  # noqa: E402
@@ -84,7 +85,11 @@ def main():
                 print(f"потолок {args.max_rub} ₽ достигнут — разметка неполная")
                 break
             user = f"Компания:\n{prof}\n\nНовость ({a.published_at:%d.%m.%Y}): {a.title}\n{a.summary}"
-            out, meta = llm.ask_json("judge", SYSTEM, user)
+            try:
+                out, meta = llm.ask_json("judge", SYSTEM, user)
+            except llm.LLMError as e:              # без ключа (replay): считаем по уже размеченным парам
+                print("не размечена:", uid, a.title[:60], "—", str(e)[:80])
+                continue
             spent += meta.get("cost", 0)
             r = {"company_id": uid, "news_id": nid, "title": a.title, "label": int(out["label"]), "why": out.get("why", ""),
                  "labeler": meta["model"]}
