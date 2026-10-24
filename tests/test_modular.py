@@ -155,8 +155,9 @@ def test_feed_labels_company_news():
         x["status"] == "high_risk" for x in service.feed(uid, p, "24h", status="high_risk"))
 
 
-def test_replay_without_key_answers_from_cache_and_refuses_new_calls(monkeypatch):
-    """После дедлайна ключ отключат: готовое отдаётся из кэша, новый вызов модели — понятный 503, а не падение."""
+def test_replay_without_key_answers_from_cache_and_falls_back_to_rules(monkeypatch):
+    """После дедлайна ключ отключат: готовое — из кэша, новый вызов модели — LLMError, а чат отвечает поиском
+    по источникам с пометкой, а не 503."""
     from fastapi.testclient import TestClient
 
     from alfa_ml import llm
@@ -168,8 +169,9 @@ def test_replay_without_key_answers_from_cache_and_refuses_new_calls(monkeypatch
     assert llm.ask_json("chat", "s", "u")[0] == {"ok": 1}
     with pytest.raises(llm.LLMError):
         llm.ask_json("chat", "s", "другой вопрос")
-    r = TestClient(app).post("/api/ai/chat", json={"companyId": data.demo_companies()[0], "message": "Что говорит банк?"})
-    assert r.status_code == 503 and "replay" in r.json()["detail"]
+    r = TestClient(app).post("/api/ai/chat", json={"companyId": data.demo_companies()[0], "message": "Что говорит банк о ставке?"})
+    assert r.status_code == 200 and r.json()["generated_by"] == "rules" and "Модель сейчас недоступна" in r.json()["content"]
+    assert r.json()["citations"] and all(x["isBankAnalytics"] for x in r.json()["citations"])
 
 
 def _art(nid, title, hours, template, table, entities=("Банк России",)):
@@ -224,3 +226,22 @@ def test_concentration_needs_payment_coverage():
     assert f["buyers_coverage"] < 0.01 and f["buyer_concentration"] is None
     f = features.compute({**thin, "revenue_company": 1e9}, "U_thick", [])[0]
     assert f["buyer_concentration"] is True
+
+
+
+def test_rules_card_without_llm(monkeypatch):
+    """Модель недоступна: карточка собирается правилами — факты и позиция банка дословно, generated_by=rules."""
+    from alfa_ml import llm
+    from alfa_ml.contracts import CollectedNews
+
+    def no_model(*a, **k):
+        raise llm.LLMError("нет ключа")
+    monkeypatch.setattr(pipeline, "ask", no_model)
+    news = CollectedNews(id="rules-1", source="manual", external_id="rules-1", title="ЦБ повысил ключевую ставку до 16%",
+                         content="Банк России повысил ключевую ставку до 16% годовых. Регулятор указал на рост инфляции.",
+                         published_at=datetime.now(timezone.utc))
+    a = pipeline.process_article(news)
+    assert "key_rate" in [h.template_id for h in a.templates] and a.importance == 3
+    card = pipeline.build_card(a, data.demo_companies()[0])
+    assert card.generated_by == "rules" and card.what_happened and all(c.verified for c in card.what_happened + card.bank_view)
+    assert card.consequences and card.actions and any(t.step == "rules_card" for t in card.trace)

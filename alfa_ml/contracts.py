@@ -185,6 +185,7 @@ class Card(BaseModel):
     disclaimer: str
     trace: list[TraceStep]
     created_at: datetime
+    generated_by: Literal["llm", "rules"] = "llm"   # rules — модель была недоступна, карточка собрана правилами шаблонов
 
 
 # ── профиль пользователя: редактируемый шаблон подачи ────────────────────────

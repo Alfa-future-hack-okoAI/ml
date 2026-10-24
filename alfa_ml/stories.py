@@ -80,6 +80,7 @@ def group(arts: list[ProcessedArticle]) -> dict[str, dict]:
     """news_id → {"story_id", "why"}. story_id — самая ранняя новость сюжета; одиночки в словарь не попадают."""
     arts = sorted((a for a in arts if a.published_at), key=lambda a: a.published_at)
     order = {a.news_id: i for i, a in enumerate(arts)}
+    by_id = {a.news_id: a for a in arts}
     parent = {a.news_id: a.news_id for a in arts}
     why = {}
     df = Counter(w for a in arts for w in _words(a))
@@ -96,7 +97,8 @@ def group(arts: list[ProcessedArticle]) -> dict[str, dict]:
             if b.published_at - a.published_at > timedelta(hours=STORY_WINDOW_H):
                 break
             ra, rb = root(a.news_id), root(b.news_id)
-            if ra != rb and (r := same_event(a, b, df)):
+            # и с соседом, и с первой новостью сюжета: иначе цепочка «решение ЦБ → рубль → итоги торгов» склеивает всё
+            if ra != rb and (r := same_event(a, b, df)) and (ra == a.news_id or same_event(by_id[ra], b, df)):
                 first, other = sorted((ra, rb), key=order.get)
                 parent[other] = first                    # корень сюжета — самая ранняя новость
                 why.setdefault(b.news_id, r)

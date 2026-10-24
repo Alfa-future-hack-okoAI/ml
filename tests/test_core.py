@@ -98,3 +98,12 @@ def test_bank_report_dates():
     assert d["ALFA_Russian_Steels_1К21PreviewUpdate_15Apr2021"].date().isoformat() == "2021-04-15"
     from datetime import datetime
     assert all(v is None or v <= datetime.now() for v in d.values())
+
+
+def test_bank_freshness_and_next_sentence():
+    """Июльский прогноз ставки 13,5% вытесняется сентябрьским 14%; к цитате добавляется следующее предложение,
+    иначе обрезается «…теперь мы ожидаем её сохранения на 14,0%»."""
+    found = sources.with_next(sources.search_alfa("ключевая ставка прогноз ЦБ РФ на конец года пауза снижение", k=6))
+    kept, why = sources.drop_superseded(found)
+    assert any("ALFA-macro_stat1H26" in w for w in why) and not any(s.doc == "ALFA-macro_stat1H26" for s in kept)
+    assert any("14,0%" in s.text for s in kept)

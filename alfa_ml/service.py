@@ -310,7 +310,7 @@ def highlight(v: ProfileView, p: Profile | None = None, position: int | None = N
             "citations": _src_out(c, all_ids),
         },
         "dataUsed": data_used(c, p or (store.profile(v.profile_id) if v.profile_id else None)),
-        "blocksOrder": v.blocks, "disclaimer": c.disclaimer, "card": c.model_dump(mode="json"),
+        "blocksOrder": v.blocks, "disclaimer": c.disclaimer, "generatedBy": c.generated_by, "card": c.model_dump(mode="json"),
     }
 
 
@@ -378,7 +378,8 @@ def feed(company_id: str, p: Profile, period: str = "24h", scope: str = "company
 
 
 def _collapse(items: list[dict]) -> list[dict]:
-    """Сюжет → один элемент ленты: с карточкой и самым высоким рангом; остальные публикации — в sameEvent."""
+    """Сюжет → один элемент ленты: с карточкой и самым высоким рангом, без карточек — первая новость сюжета;
+    остальные публикации — в sameEvent."""
     by_story, out = {}, []
     for x in items:
         if x["storyId"]:
@@ -386,7 +387,9 @@ def _collapse(items: list[dict]) -> list[dict]:
         else:
             out.append(x)
     for group in by_story.values():
-        group.sort(key=lambda x: (x["cardId"] is not None, x["rankRaw"], x["matchScore"], x["importance"]), reverse=True)
+        # с карточкой → выше ранг → первая новость сюжета (обычно официальное сообщение) → связь с компанией
+        group.sort(key=lambda x: (x["cardId"] is not None, x["rankRaw"], x["id"] == x["storyId"], x["matchScore"],
+                                  x["importance"]), reverse=True)
         head = group[0]
         head["sameEvent"] = [{k: y[k] for k in ("id", "title", "source", "url", "publishedAt", "cardId", "sameEventWhy")}
                              for y in group[1:]]
@@ -521,7 +524,11 @@ def apply_draft(draft_id: str) -> dict:
 def chat(company_id: str, p: Profile, message: str, card_id: str | None = None) -> dict:
     trace = []
     pending = store.pending_draft(p.profile_id)
-    route, _ = pl.ask("chat_router", message=message, pending=bool(pending))
+    try:
+        route, _ = pl.ask("chat_router", message=message, pending=bool(pending))
+    except llm.LLMError as e:              # нет ключа (replay) или обрыв провайдера: изменения — нет, ответ — поиском
+        trace.append({"step": "route", "class": "question", "note": "модель недоступна — без классификации"})
+        return answer_without_llm(company_id, message, card_id, trace, e)
     cls = route.get("class", "question")
     trace.append({"step": "route", "class": cls})
     if cls == "injection":
@@ -602,7 +609,10 @@ def answer(company_id: str, message: str, card_id: str | None, trace: list) -> d
     al = pl.Aliases()
     # от новых к старым: при противоречии прогнозов модель должна видеть свежий первым
     short = al.wrap(sorted(srcs.values(), key=lambda s: s.published_at.timestamp() if s.published_at else 0, reverse=True))
-    ans, meta = pl.ask("chat_answer", message=message, sources=short)
+    try:
+        ans, meta = pl.ask("chat_answer", message=message, sources=short)
+    except llm.LLMError as e:
+        return answer_without_llm(company_id, message, card_id, trace, e)
     claims = []
     for x in ans.get("claims", []) or []:
         d = pl._claim(x)
@@ -615,6 +625,33 @@ def answer(company_id: str, message: str, card_id: str | None, trace: list) -> d
     trace.append({"step": "answer", "model": meta["model"], "sources_used": cited,
                   "unverified_quotes": sum(1 for d in claims if d.get("verified") is False)})
     return {"content": text, "claims": claims, "labels": {s: f for s, f in al.to_full.items() if f in cited},
+            "citations": [{"id": i, "title": srcs[i].doc, "url": srcs[i].url, "quote": srcs[i].text,
+                           "isBankAnalytics": srcs[i].kind == "alfa", "kind": srcs[i].kind} for i in cited],
+            "disclaimer": config.DISCLAIMER, "trace": trace}
+
+
+def answer_without_llm(company_id: str, message: str, card_id: str | None, trace: list, err: Exception) -> dict:
+    """Ответ без модели: выводы открытой карточки и фрагменты аналитики банка, найденные поиском по вопросу, — дословно.
+    Своих выводов не делает и это прямо говорит; изменения настроек без модели не разбираются."""
+    srcs, lines, cited = {}, [], []
+    c = store.card(card_id) if card_id else None
+    if c:
+        srcs.update(c.sources)
+        for x in (c.why_important + c.bank_view)[:3]:
+            lines.append(("Позиция Альфа-Банка: " if x.kind == "bank" else "Из карточки: ") + x.text)
+            cited += [i for i in x.source_ids if i in srcs]
+    hits = [s for s in sources.search_alfa(message, k=8) if sources.readable(s.text)]   # мусор OCR с графиков — мимо
+    for s in sources.drop_superseded(hits)[0][:3]:
+        srcs[s.id] = s
+        when = f", {s.published_at:%d.%m.%Y}" if s.published_at else ""
+        lines.append(f"Альфа-Банк, {s.doc}{when}: «{s.text}»")
+        cited.append(s.id)
+    cited = list(dict.fromkeys(cited))
+    trace.append({"step": "answer_without_llm", "reason": str(err)[:160], "sources_used": cited})
+    head = ("Модель сейчас недоступна, поэтому ответ собран поиском по источникам — без выводов модели. "
+            "Изменить настройки или данные компании сейчас нельзя.")
+    return {"content": head + ("\n" + "\n".join(f"— {x}" for x in lines) if lines else "\nПо вопросу ничего не найдено."),
+            "claims": [], "generated_by": "rules",
             "citations": [{"id": i, "title": srcs[i].doc, "url": srcs[i].url, "quote": srcs[i].text,
                            "isBankAnalytics": srcs[i].kind == "alfa", "kind": srcs[i].kind} for i in cited],
             "disclaimer": config.DISCLAIMER, "trace": trace}

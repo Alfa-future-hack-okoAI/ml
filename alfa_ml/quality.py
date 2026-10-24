@@ -43,6 +43,8 @@ def health(cards: list[Card]) -> dict:
         "hypotheses_per_card": round(sum(len(c.hypotheses) for c in cards) / len(cards), 2) if cards else None,
         "sources_per_card": round(sum(len(c.sources) for c in cards) / len(cards), 1) if cards else None,
         "cards_redrafted": _pct(revised, len(cards)),
+        "cards_replanned": _pct(sum(1 for c in cards if any(t.step == "replan" and t.status == "revised" for t in c.trace)), len(cards)),
+        "cards_by_rules": sum(1 for c in cards if c.generated_by == "rules"),
         "build_seconds_p50": _quantile(secs, 0.5), "build_seconds_p95": _quantile(secs, 0.95),
     }
 

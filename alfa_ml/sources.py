@@ -135,3 +135,48 @@ def quote_found(quote: str | None, source_ids: list[str], store: dict[str, Sente
     hay = norm(" ".join(store[i].text for i in source_ids if i in store))
     q = norm(quote).strip(' ."')
     return bool(q) and q in hay
+
+
+def with_next(sents: list[Sentence]) -> list[Sentence]:
+    """К найденному предложению отчёта банка — следующее с той же страницы. Делитель предложений режет мысль:
+    «Если раньше мы ориентировались на 13,5%…» | «…теперь мы ожидаем её сохранения на 14,0%» (Policy_Rate_11Sep, с. 1)."""
+    all_ = alfa_sentences()
+    pos = {s.id: i for i, s in enumerate(all_)}
+    out, seen = [], set()
+    for s in sents:
+        i = pos.get(s.id)
+        nxt = all_[i + 1] if i is not None and i + 1 < len(all_) else None
+        for t in (s, nxt) if nxt and nxt.doc == s.doc and nxt.page == s.page else (s,):
+            if t.id not in seen:
+                seen.add(t.id)
+                out.append(t)
+    return out
+
+
+TOPIC_STEMS = {"ставк", "инфляц", "курс", "рубл", "ввп", "доходн", "дефицит", "потреблен", "нефт", "золот"}
+SUPERSEDE_DAYS = 20
+
+
+def drop_superseded(sents: list[Sentence]) -> tuple[list[Sentence], list[str]]:
+    """Убрать предложения отчёта, если на ту же тему (ставка, инфляция, курс…) есть отчёт банка свежее
+    на SUPERSEDE_DAYS дней и больше: банк пересматривает прогнозы, и июльские 13,5% рядом с сентябрьскими 14%
+    читаются как текущая позиция. Возвращает (оставшиеся, причины — для трассы)."""
+    def topics(s):
+        return {t for w in terms(s.text) for t in TOPIC_STEMS if w.startswith(t)}
+    keep, why = [], []
+    for s in sents:
+        newer = next((n for n in sents if n.doc != s.doc and n.published_at and s.published_at
+                      and (n.published_at - s.published_at).days >= SUPERSEDE_DAYS and topics(s) & topics(n)), None)
+        if newer:
+            why.append(f"{s.doc} ({s.published_at:%d.%m.%Y}) — есть свежее: {newer.doc} ({newer.published_at:%d.%m.%Y}), "
+                       f"тема {', '.join(sorted(topics(s) & topics(newer)))}")
+        else:
+            keep.append(s)
+    return (keep, sorted(set(why))) if len(keep) >= 2 else (sents, [])
+
+
+def readable(text: str) -> bool:
+    """Связный текст, а не подписи осей графика из OCR («20.04 wo © [=>] 26.01 09.02»): букв не меньше 75% символов."""
+    t = text.replace(" ", "")
+    head = t[:30]   # подписи осей обычно в начале фрагмента, а дальше идёт связный текст
+    return bool(t) and sum(ch.isalpha() for ch in t) / len(t) >= 0.75 and sum(ch.isalpha() for ch in head) / len(head) >= 0.6

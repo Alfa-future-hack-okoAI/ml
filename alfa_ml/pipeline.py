@@ -43,7 +43,10 @@ TRIAGE_MIN = 3   # ниже — новость не идёт в полный р�
 
 def process_article(news: CollectedNews, event_id: str | None = None) -> ProcessedArticle:
     text = news.content or news.rss_description or ""
-    tri, _ = ask("triage", title=news.title, lead=(news.rss_description or text)[:400])
+    try:
+        tri, _ = ask("triage", title=news.title, lead=(news.rss_description or text)[:400])
+    except llm.LLMError:
+        return rules_article(news, event_id)
     imp = max(1, min(5, int(tri.get("importance", 1))))
     if imp < TRIAGE_MIN:
         return ProcessedArticle(news_id=news.id, event_id=event_id or news.id, title=news.title, url=news.url,
@@ -52,7 +55,10 @@ def process_article(news: CollectedNews, event_id: str | None = None) -> Process
     sents = sources.split(f"news:{news.id}", "news", news.title, f"{news.title}.\n{text}",
                           url=news.url, published_at=news.published_at)[:60]   # ~60 предложений хватает, дальше — хвосты статей
     store = {s.id: s for s in sents}
-    out, _meta = ask("process_article", sentences=sents, templates=list(tpl.load_all().values()))
+    try:
+        out, _meta = ask("process_article", sentences=sents, templates=list(tpl.load_all().values()))
+    except llm.LLMError:
+        return rules_article(news, event_id)
     hits = []
     known = tpl.load_all()
     for h in out.get("templates", []) or []:
@@ -75,6 +81,22 @@ def process_article(news: CollectedNews, event_id: str | None = None) -> Process
         okved_sections=[s for s in out.get("okved_sections", []) if s in data.SECTION_NAMES],
         regions=out.get("regions", []) or [], countries=[c.upper() for c in out.get("countries", []) or []],
         entities=out.get("entities", []) or [], templates=hits, sentences=sents)
+
+
+def rules_article(news: CollectedNews, event_id: str | None = None) -> ProcessedArticle:
+    """Разбор без модели: шаблоны — по ключевым словам из их YAML, таблица пустая (значения без цитаты не берём),
+    поэтому сработают только правила, которые смотрят на признаки компании. Важность 3 — новость дошла до разбора."""
+    text = news.content or news.rss_description or ""
+    sents = sources.split(f"news:{news.id}", "news", news.title, f"{news.title}.\n{text}",
+                          url=news.url, published_at=news.published_at)[:60]
+    low = f"{news.title} {text}".lower()
+    hits = [TemplateHit(template_id=t.id, template_version=t.version,
+                        confidence=min(1.0, 0.3 + 0.1 * sum(k.lower() in low for k in t.keywords)),
+                        table=[TableValue(name=f.name, value=None) for f in t.table])
+            for t in tpl.load_all().values() if not t.scope and any(k.lower() in low for k in t.keywords)]
+    return ProcessedArticle(news_id=news.id, event_id=event_id or news.id, title=news.title, url=news.url,
+                            published_at=news.published_at, source=news.source, summary=news.title,
+                            importance=3, templates=hits, sentences=sents)
 
 
 # ── 2. сопоставление с компанией (детерминированно, по шаблонам) ────────────
@@ -212,6 +234,7 @@ def build_card(a: ProcessedArticle, uid: str, instruction: str | None = None, pr
         status, query = "revised", f"{query} → {new_q.get('query')}"
     tr.add("search_bank_analytics", t0, f"запрос: {query}; найдено {len(bank)}", status=status,
            found=[s.id for s in bank])
+    bank = _fresh_bank(bank, tr)
 
     store: dict[str, Sentence] = {s.id: s for s in a.sentences}
     store.update(company_src)
@@ -229,9 +252,20 @@ def build_card(a: ProcessedArticle, uid: str, instruction: str | None = None, pr
     feedback: list[str] = []
     best = None
     for attempt in (1, 2):
+        if attempt == 2:
+            p_news, p_bank = _replan(a, best[0], bank, store, al, p_news, p_bank, query, tr)
         t0 = time.time()
-        draft, meta = ask("card", news=p_news, company=p_company, channels=p_chans,
-                          bank=p_bank, guidance=guidance, feedback=feedback, instruction=instruction)
+        try:
+            draft, meta = ask("card", news=p_news, company=p_company, channels=p_chans,
+                              bank=p_bank, guidance=guidance, feedback=feedback, instruction=instruction)
+        except llm.LLMError as e:
+            if best is not None:              # первая попытка есть — оставляем её
+                tr.add("draft_card", t0, f"попытка {attempt}: модель недоступна — остаётся попытка 1", status="error",
+                       error=str(e)[:200])
+                break
+            tr.add("draft_card", t0, "модель недоступна — карточка собрана правилами шаблонов", status="error",
+                   error=str(e)[:200])
+            return _rules_card(a, uid, m, chans, bank, store, rows, prev, instruction, tr)
         blocks = {}
         for k in ("what_happened", "why_important", "consequences", "actions", "bank_view"):
             blocks[k] = []
@@ -296,6 +330,8 @@ def build_card(a: ProcessedArticle, uid: str, instruction: str | None = None, pr
                 if not c.source_ids:
                     continue
                 c.kind, c.quote = "ai", None
+            elif c.kind == "bank" and c.grounded is False:   # цитата есть, но пересказ из неё не следует
+                c.kind, c.quote = "ai", None
             if c.kind == "ai" and c.grounded is False and k != "actions":
                 c.kind = "hypothesis"
                 hyp.append(c)
@@ -313,6 +349,80 @@ def build_card(a: ProcessedArticle, uid: str, instruction: str | None = None, pr
                 **blocks, hypotheses=hyp, channels=chans, factors=m.factors,
                 sources={i: store[i] for i in sorted(used) if i in store}, company_features=rows, event_table=event_table,
                 disclaimer=config.DISCLAIMER, trace=tr.steps, created_at=datetime.now(timezone.utc))
+
+
+def _fresh_bank(bank: list[Sentence], tr: Trace) -> list[Sentence]:
+    """Соседнее предложение к каждому найденному и вытеснение устаревших позиций банка — с записью в трассу."""
+    t0 = time.time()
+    bank = sources.with_next(bank)
+    bank, why = sources.drop_superseded(bank)
+    tr.add("bank_freshness", t0, ("убраны устаревшие позиции: " + "; ".join(why)) if why else "устаревших позиций нет",
+           status="revised" if why else "ok", kept=[s.id for s in bank])
+    return bank
+
+
+def _replan(a, blocks, bank, store, al, p_news, p_bank, query, tr):
+    """Перед второй попыткой агент смотрит, ЧЕГО не хватило в первой, и меняет входы, а не только просит переписать:
+    позиция банка не подтвердилась — новый поиск по аналитике другим запросом; мало подтверждённых фактов —
+    весь текст новости вместо первых 25 предложений. Решение и причина — в трассе."""
+    t0 = time.time()
+    flat = [c for k in blocks for c in blocks[k]]
+    bank_ok = any(c.kind == "bank" and c.verified and c.grounded is not False for c in blocks.get("bank_view", []))
+    facts_ok = sum(1 for c in flat if c.kind == "fact" and c.verified and c.grounded is not False)
+    reasons = []
+    if bank and not bank_ok:
+        new_q, _ = ask("bank_query", summary=a.summary, query=query)
+        extra = [s for s in sources.with_next(sources.search_alfa(new_q.get("query", a.summary), k=6)) if s.id not in store]
+        if extra:
+            store.update({s.id: s for s in extra})
+            p_bank = p_bank + al.wrap(extra)
+        reasons.append(f"позиция банка не подтвердилась — новый поиск «{new_q.get('query')}»: +{len(extra)} фрагментов")
+    if facts_ok < 2 and len(a.sentences) > len(p_news):
+        p_news = al.wrap(a.sentences[:60])
+        reasons.append(f"подтверждённых фактов {facts_ok} — в черновик весь текст новости ({len(p_news)} предложений)")
+    tr.add("replan", t0, "; ".join(reasons) if reasons else "входы не меняются: замечания только к формулировкам",
+           status="revised" if reasons else "ok")
+    return p_news, p_bank
+
+
+STATUS_WORD = {"high_risk": "Риск", "opportunity": "Возможность", "unaccounted": "Влияние не определено"}
+
+
+def _rules_card(a, uid, m, chans, bank, store, rows, prev, instruction, tr) -> Card:
+    """Карточка без LLM (нет ключа, обрыв провайдера): факты — предложения новости дословно, связь с компанией —
+    объяснения сработавших правил шаблонов, позиция банка — найденные фрагменты отчётов дословно. Ничего не
+    сочиняется, поэтому и выводов меньше; generated_by = rules и шаг rules_card в трассе это показывают."""
+    t0 = time.time()
+    news = [s for s in a.sentences if s.text.strip(" .") != a.title.strip(" .")][:2] or a.sentences[:1]
+    fact = [Claim(text=s.text, kind="fact", source_ids=[s.id], quote=s.text, verified=True) for s in news]
+    why, cons, acts = [], [], []
+    for ch in chans:
+        ids = [i for i in ch.source_ids if i in store]
+        why.append(Claim(text=f"{ch.channel}: {ch.because}", kind="ai", source_ids=ids))
+        cons.append(Claim(text=f"{STATUS_WORD.get(ch.status, ch.status)} ({ch.level}): {ch.channel}", kind="ai",
+                          source_ids=ids))
+        acts.append(Claim(text=f"Оценить, как «{ch.channel}» отразится на показателях компании; при необходимости — "
+                               "обсудить с менеджером Альфа-Банка", kind="ai", source_ids=ids))
+    if not why:
+        why = [Claim(text=f.why, kind="ai", source_ids=f.source_ids) for f in m.factors[:3]]
+    if not cons:      # правила шаблонов смотрят на значения из новости, а без модели таблица пуста
+        cons = [Claim(text="Без модели влияние на компанию не оценено: правила шаблонов не сработали, потому что значения "
+                           "из новости (уровень ставки, направление, курс) извлекает модель.", kind="ai", source_ids=[])]
+        acts = [Claim(text="Обсудить событие с менеджером Альфа-Банка или открыть карточку повторно, когда модель станет "
+                           "доступна.", kind="ai", source_ids=[])]
+    bank_view = [Claim(text=s.text, kind="bank", source_ids=[s.id], quote=s.text, verified=True) for s in bank[:2]]
+    top = max(chans, key=lambda c: LEVELS[c.level], default=None)
+    used = {i for c in fact + why + bank_view for i in c.source_ids} | {i for ch in chans for i in ch.source_ids}
+    tr.add("rules_card", t0, f"без LLM: фактов {len(fact)}, каналов {len(chans)}, фрагментов банка {len(bank_view)}")
+    return Card(card_id=f"card_{a.event_id}_{uid}", version=(prev.version + 1) if prev else 1, event_id=a.event_id,
+                company_id=uid, context_version=data.context_version(uid), instruction=instruction,
+                status=top.status if top else "unaccounted", level=top.level if top else "low", score=m.score,
+                what_happened=fact, why_important=why, consequences=cons, actions=acts[:3], bank_view=bank_view,
+                channels=chans, factors=m.factors, sources={i: store[i] for i in sorted(used) if i in store},
+                company_features=rows,
+                event_table=[EventValue(template_id=h.template_id, name=v.name, value=v.value, quote=v.quote,
+                                        source_ids=v.source_ids) for h in a.templates for v in h.table],
+                disclaimer=config.DISCLAIMER, trace=tr.steps, created_at=datetime.now(timezone.utc), generated_by="rules")
 
 
 def _claim(x) -> dict:
