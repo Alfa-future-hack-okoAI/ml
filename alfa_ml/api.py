@@ -199,6 +199,18 @@ def front_summary(companyId: str, period: str = "24h", role: str = "CEO", userId
     return summary(companyId, role, userId, None, period)
 
 
+class RegenerateIn(BaseModel):
+    companyId: str
+    period: str = "24h"
+    role: str = "CEO"
+    userId: str | None = None
+
+
+@app.post("/api/news/summary/regenerate", summary="Достроить карточки по главным новостям периода и вернуть сводку (как GET /api/news/summary)")
+def front_regenerate(m: RegenerateIn):
+    return service.regenerate(m.companyId, _profile(None, m.role, m.companyId, m.userId), m.period)
+
+
 @app.post("/api/ai/chat", summary="= POST /v1/chat в форме front-api.md")
 def front_chat(m: ChatIn):
     return chat(m)

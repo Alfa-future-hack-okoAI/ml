@@ -245,3 +245,14 @@ def test_rules_card_without_llm(monkeypatch):
     card = pipeline.build_card(a, data.demo_companies()[0])
     assert card.generated_by == "rules" and card.what_happened and all(c.verified for c in card.what_happened + card.bank_view)
     assert card.consequences and card.actions and any(t.step == "rules_card" for t in card.trace)
+
+
+def test_regenerate_without_model_returns_summary(monkeypatch):
+    """Кнопка «отчёт за период»: модель недоступна (replay без кэша) — не 500, а сводка из уже построенного."""
+    from fastapi.testclient import TestClient
+
+    from alfa_ml.api import app
+
+    monkeypatch.setattr(config, "LLM_MODE", "replay")
+    r = TestClient(app).post("/api/news/summary/regenerate", json={"companyId": data.demo_companies()[0], "period": "24h"})
+    assert r.status_code == 200 and {"counters", "highlights", "company"} <= set(r.json())

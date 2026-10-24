@@ -6,6 +6,7 @@ import logging
 import os
 import threading
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
 import yaml
@@ -13,7 +14,7 @@ import yaml
 from alfa_ml import config, data, features, llm, sources, stories, store
 from alfa_ml import pipeline as pl
 from alfa_ml import templates as tpl
-from alfa_ml.contracts import AiPreparationRequested, Card, CollectedNews, Profile, ProfileView
+from alfa_ml.contracts import AiPreparationRequested, Card, CollectedNews, Profile, ProfileView, Selection
 
 log = logging.getLogger("alfa_ml")
 LEVELS = {"low": 1, "medium": 2, "high": 3}
@@ -77,16 +78,16 @@ def _finished(ev: AiPreparationRequested, result: dict | None = None, error: dic
             "result": result, "error": error}
 
 
-def _pick(ev: AiPreparationRequested, uid: str, company: dict, p: Profile) -> tuple[list, list]:
+def _pick(sel: Selection, uid: str, company: dict, p: Profile) -> tuple[list, list]:
     """Отбор новостей: окно lookback_hours по дате публикации, связь ≥ MIN_MATCH_SCORE, не больше max_news.
     Уровень и тему карточки правила шаблонов дают без LLM — новости, которые профиль скроет (ниже min_level,
     скрытая тема), пропускаются до построения карточки: иначе деньги уходят на пустой экран."""
-    arts = store.articles(ev.selection.lookback_hours, pl.TRIAGE_MIN)
+    arts = store.articles(sel.lookback_hours, pl.TRIAGE_MIN)
     story = stories.group(arts)
     matches = sorted(((pl.match(a, uid, company), a) for a in arts if a.templates), key=lambda x: (-x[0].score, x[1].event_id))
     chosen, skipped, taken = [], [], {}
     for m, a in matches:
-        if len(chosen) >= ev.selection.max_news:
+        if len(chosen) >= sel.max_news:
             break
         if m.score < config.MIN_MATCH_SCORE:
             skipped.append({"event_id": a.event_id, "score": m.score, "reason": "слабая связь с компанией"})
@@ -122,7 +123,7 @@ def prepare(ev: AiPreparationRequested) -> tuple[dict, dict | None]:
     store.save_company(uid, co.get("external_id"), ev.context_version, data.raw_from_event(ev.context))
     company, ctx_version = data.context(uid)[0], data.context_version(uid)
     p = store.profile(f"{ev.requested_by}:{uid}", ev.role)
-    chosen, weak = _pick(ev, uid, company, p)
+    chosen, weak = _pick(ev.selection, uid, company, p)
     news_revision = f"n{len(chosen)}:" + hashlib.sha256("|".join(a.event_id for _, a in chosen).encode()).hexdigest()[:16]
     pv = pipeline_version()
     key = hashlib.sha256("|".join(map(str, (uid, ev.role, ctx_version, ev.selection.lookback_hours, ev.selection.max_news,
@@ -329,6 +330,30 @@ def summary(company_id: str, p: Profile, period: str = "24h") -> dict:
                      "totalEvents": len(store.articles(hours, 1))},
         "highlights": [highlight(v, p, i) for i, v in enumerate(vs[:10], 1)],
     }
+
+
+def regenerate(company_id: str, p: Profile, period: str = "24h", max_news: int = 5) -> dict:
+    """POST /api/news/summary/regenerate (кнопка «отчёт за период»): достроить карточки по самым связанным новостям
+    периода и вернуть сводку. Отбор — как у подготовки по событию Account-Service, но синхронно и на данных компании
+    в ML (без снимка контекста). Модель недоступна или бюджет кончился — отдаётся сводка из уже построенного."""
+    company, ctx_version = data.context(company_id)[0], data.context_version(company_id)
+    chosen, _ = _pick(Selection(lookback_hours=PERIOD_HOURS.get(period, 24), max_news=max_news), company_id, company, p)
+    todo = [a for _, a in chosen
+            if not ((old := store.card(f"card_{a.event_id}_{company_id}")) and old.context_version == ctx_version)]
+
+    def one(a):
+        if not _budget_left():
+            return
+        old = store.card(f"card_{a.event_id}_{company_id}")
+        try:
+            card = pl.build_card(a, company_id, instruction=old.instruction if old else None, prev=old)
+        except llm.LLMError:
+            return
+        store.save_card(card, a.published_at)
+
+    with ThreadPoolExecutor(3) as ex:
+        list(ex.map(one, todo))
+    return summary(company_id, p, period)
 
 
 STATUS_LABELS = {"high_risk": "Высокий риск", "opportunity": "Возможность", "unaccounted": "Не учтено",

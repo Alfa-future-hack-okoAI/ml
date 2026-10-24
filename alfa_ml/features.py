@@ -49,8 +49,15 @@ def rub(x) -> str:
     return f"{x / 1e9:.1f} млрд ₽" if x >= 1e9 else f"{x / 1e6:.0f} млн ₽" if x >= 1e6 else f"{x:,.0f} ₽".replace(",", " ")
 
 
+def pct(x) -> str:
+    """0.364 → «36,4%»: модель переписывала доли как есть, и в карточке стояло «доля 0,364»."""
+    if not isinstance(x, (int, float)) or isinstance(x, bool):
+        return "нет данных"
+    return f"{x * 100:.1f}%".replace(".", ",")
+
+
 _env = Environment()
-_env.globals.update(rub=rub, section_name=lambda s: SECTION_NAMES.get(s, "?"),
+_env.globals.update(rub=rub, pct=pct, section_name=lambda s: SECTION_NAMES.get(s, "?"),
                     # {'C': 0.46, 'G': 0.21} → «C обрабатывающие производства 46%, G торговля 21%»: модель видит, что раздел — широкая группа
                     sections=lambda d: ", ".join(f"{k} {SECTION_NAMES.get(k, '?')} {v:.0%}" for k, v in
                                                  sorted((d or {}).items(), key=lambda kv: -kv[1])) or "нет данных")

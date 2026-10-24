@@ -61,13 +61,13 @@ uv sync && uv run python -X utf8 -m alfa_ml.api     # или: docker compose up 
 
 **Вход** — `company.ai-preparation.requested.v1`, модель [contracts.py:221](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/contracts.py#L221). Из `context` ML берёт профиль компании, `business_profile` и агрегаты `ml_context` ([data.py:101](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/data.py#L101)). Роль переводится в пресет по полю `aliases`, например «финансовый директор» → `CFO` ([store.py:122](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/store.py#L122), [profiles/](https://github.com/Alfa-future-hack-okoAI/ml/tree/dev/profiles)).
 
-**Что делает ML** ([service.py:111](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/service.py#L111)):
+**Что делает ML** ([service.py:112](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/service.py#L112)):
 
 1. Отбирает до `max_news` новостей за `lookback_hours` с баллом связи ≥ 0,35 ([service.py:80](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/service.py#L80)). Новости, которые профиль роли всё равно скроет (ниже минимального уровня, скрытая тема), пропускает до построения карточки.
-2. Считает смысловой ключ: компания, роль, `context_version`, правки пользователя, `selection`, набор новостей (`news_revision`), версия шаблонов, признаков, промптов и моделей (`pipeline_version`, [service.py:56](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/service.py#L56)). Есть результат с таким ключом → новый `completed` с прежним `result_id`, без LLM.
+2. Считает смысловой ключ: компания, роль, `context_version`, правки пользователя, `selection`, набор новостей (`news_revision`), версия шаблонов, признаков, промптов и моделей (`pipeline_version`, [service.py:57](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/service.py#L57)). Есть результат с таким ключом → новый `completed` с прежним `result_id`, без LLM.
 3. Иначе строит карточки и сохраняет результат.
 
-**Выход** — строго по [finished.v1.schema.json](https://github.com/Alfa-future-hack-okoAI/Account-Service/blob/dev/contracts/company.ai-preparation.finished.v1.schema.json): лишних полей верхнего уровня нет ([service.py:70](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/service.py#L70)). AMQP-свойства: `type=CompanyAiPreparationCompleted|Failed`, `message_id=event_id`, `correlation_id=request_id`, `app_id=ml-service`, persistent, `mandatory=true`, publisher confirms.
+**Выход** — строго по [finished.v1.schema.json](https://github.com/Alfa-future-hack-okoAI/Account-Service/blob/dev/contracts/company.ai-preparation.finished.v1.schema.json): лишних полей верхнего уровня нет ([service.py:71](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/service.py#L71)). AMQP-свойства: `type=CompanyAiPreparationCompleted|Failed`, `message_id=event_id`, `correlation_id=request_id`, `app_id=ml-service`, persistent, `mandatory=true`, publisher confirms.
 
 ```json
 {"event_id": "1acc2774-ff1a-5bc9-ab9a-b3ee98df2a21", "event_type": "company.ai-preparation.completed", "version": 1,
@@ -107,15 +107,16 @@ uv sync && uv run python -X utf8 -m alfa_ml.api     # или: docker compose up 
 | Метод и путь | Параметры | Ответ | Код | Пример |
 |---|---|---|---|---|
 | `GET /v1/results/{result_id}` | `userId` | карточки результата подготовки под профиль пользователя | [api.py:163](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/api.py#L163) | [16_result.json](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/examples/16_result.json) |
-| `GET /api/news/feed` | `companyId`, `period` (24h, 3d, 7d, 30d), `status` (all, high_risk, opportunity, unaccounted, not_analyzed), `sortBy` (rank, publishedAt), `userId`, `role`, `scope` (company, all), `collapse` (true — пересказы одного события в одном элементе) | лента новостей с меткой | [api.py:191](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/api.py#L191), [service.py:338](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/service.py#L338) | [17_feed.json](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/examples/17_feed.json) |
-| `GET /api/news/summary` | `companyId`, `period`, `userId`, `role` | счётчики и до 10 карточек | [api.py:197](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/api.py#L197), [service.py:317](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/service.py#L317) | [08_summary_CFO.json](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/examples/08_summary_CFO.json) |
-| `POST /api/ai/chat` | тело: `companyId`, `message`, `userId`, `role`, `contextFeedItemId` | ответ с цитатами или применённое изменение | [api.py:202](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/api.py#L202), [service.py:244](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/service.py#L244) | [18_chat.json](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/examples/18_chat.json) |
+| `GET /api/news/feed` | `companyId`, `period` (24h, 3d, 7d, 30d), `status` (all, high_risk, opportunity, unaccounted, not_analyzed), `sortBy` (rank, publishedAt), `userId`, `role`, `scope` (company, all), `collapse` (true — пересказы одного события в одном элементе) | лента новостей с меткой | [api.py:191](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/api.py#L191), [service.py:363](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/service.py#L363) | [17_feed.json](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/examples/17_feed.json) |
+| `GET /api/news/summary` | `companyId`, `period`, `userId`, `role` | счётчики и до 10 карточек | [api.py:197](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/api.py#L197), [service.py:318](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/service.py#L318) | [08_summary_CFO.json](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/examples/08_summary_CFO.json) |
+| `POST /api/ai/chat` | тело: `companyId`, `message`, `userId`, `role`, `contextFeedItemId` | ответ с цитатами или применённое изменение | [api.py:214](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/api.py#L214), [service.py:245](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/service.py#L245) | [18_chat.json](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/examples/18_chat.json) |
+| `POST /api/news/summary/regenerate` | тело: `companyId`, `period`, `role`, `userId` | достраивает до 5 карточек по самым связанным новостям периода (синхронно, до минуты) и возвращает сводку как `GET /api/news/summary`; модель недоступна — сводка из построенного | [api.py:210](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/api.py#L210), [service.py:335](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/service.py#L335) | — |
 | `GET /v1/cards/{cardId}` | — | полная карточка: утверждения, источники до строки, трассировка агента | [api.py:123](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/api.py#L123) | [06_card.json](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/examples/06_card.json) |
 | `GET /v1/cards/{cardId}/data` | — | все данные, по которым сделан вывод | [api.py:128](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/api.py#L128) | [12_card_data_used.json](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/examples/12_card_data_used.json) |
 | `GET /v1/cards/{cardId}/history` | — | прежние версии карточки | [api.py:134](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/api.py#L134) | [14_card_versions.json](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/examples/14_card_versions.json) |
 | `POST /v1/cards/{cardId}/rebuild` | тело: `{"instruction": "…"}` | новая версия карточки с уточнением | [api.py:148](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/api.py#L148) | — |
-| `GET /v1/companies/{companyId}/context` | — | таблица признаков компании с формулами, сырые поля, история правок | [api.py:269](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/api.py#L269) | [13_company_features.json](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/examples/13_company_features.json) |
-| `GET /v1/profiles/{profileId}`, `PATCH` | профиль `<userId>:<companyId>`; PATCH — список операций | профиль показа и его версии | [api.py:212](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/api.py#L212) | — |
+| `GET /v1/companies/{companyId}/context` | — | таблица признаков компании с формулами, сырые поля, история правок | [api.py:293](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/api.py#L293) | [13_company_features.json](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/examples/13_company_features.json) |
+| `GET /v1/profiles/{profileId}`, `PATCH` | профиль `<userId>:<companyId>`; PATCH — список операций | профиль показа и его версии | [api.py:224](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/api.py#L224) | — |
 | `GET /health` | — | статус, режим LLM (live или replay) и расход за сутки | [api.py:80](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/api.py#L80) | — |
 | `POST /v1/feedback` | тело: `cardId`, `userId`, `useful`, `reason` («не про мой бизнес», «уже знал», «неточный вывод», «непонятно», «нет действия» или свой текст) | оценка карточки пользователем; повтор заменяет прежнюю | [api.py:65](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/api.py#L65) | — |
 | `GET /v1/quality` | — | мониторинг: проверки карточек, позиция банка, время, расход по моделям, обратная связь, офлайн-оценки | [quality.py:50](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/quality.py#L50) | [QUALITY.md](QUALITY.md) |
@@ -152,7 +153,7 @@ uv sync && uv run python -X utf8 -m alfa_ml.api     # или: docker compose up 
 | `blocksOrder` | в каком порядке показывать блоки для этой роли |
 | `disclaimer` | обязательный дисклеймер |
 
-Код — [service.py:283](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/service.py#L283).
+Код — [service.py:284](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/service.py#L284).
 
 ### Чат
 
@@ -164,7 +165,7 @@ uv sync && uv run python -X utf8 -m alfa_ml.api     # или: docker compose up 
 
 | Что | Как сейчас | Кому решить |
 |---|---|---|
-| `GET /api/ai/digest`, `POST /api/news/summary/regenerate` из `front-api.md` | в ML нет. Пересборка — новый `POST /ai-preparations` в Account с новым `Idempotency-Key` | фронтенд и Account |
+| `GET /api/ai/digest` из `front-api.md` | в ML нет; утренний разбор — сводка `GET /api/news/summary` | фронтенд и Account |
 | `rank` | 1–10; в [src/types/news.ts](https://github.com/Alfa-future-hack-okoAI/frontend/blob/main/src/types/news.ts) в комментарии «1–5» | фронтенд |
 | `reasoningBasis.sourceCitations` | строки, как в типах фронтенда; подробности — в `details.citations` | — |
 | `type: alfa_analytics` в ленте | отчёты Альфа-Банка в ленту не попадают, только как источники внутри карточек | обсудить |
