@@ -32,7 +32,8 @@ uv sync && uv run python -X utf8 -m alfa_ml.api     # или: docker compose up 
 
 | Переменная | По умолчанию | Что задаёт |
 |---|---|---|
-| `LLM_API_KEY` | — | ключ команды к прокси моделей |
+| `LLM_API_KEY` | — | ключ команды к прокси моделей. Без ключа — режим replay: лента, сводка и карточки из `snapshot/`, новые разборы и чат отвечают 503 |
+| `AS_OF` | — | от какого момента считать окно ленты; в replay по умолчанию — последняя новость снапшота |
 | `RABBITMQ_URL` | `amqp://news:news_local@localhost:25672/news` | брокер News-Collector |
 | `ACCOUNT_RABBITMQ_URL` | `amqp://account:demo-account-rabbit-password@localhost:25674/account` | брокер Account-Service (другой vhost, другое соединение) |
 | `RABBITMQ_ENABLED` / `ACCOUNT_RABBITMQ_ENABLED` | `1` | `0` — не подключаться к брокеру |
@@ -106,7 +107,7 @@ uv sync && uv run python -X utf8 -m alfa_ml.api     # или: docker compose up 
 | Метод и путь | Параметры | Ответ | Код | Пример |
 |---|---|---|---|---|
 | `GET /v1/results/{result_id}` | `userId` | карточки результата подготовки под профиль пользователя | [api.py:131](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/api.py#L131) | [16_result.json](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/examples/16_result.json) |
-| `GET /api/news/feed` | `companyId`, `period` (24h, 3d, 7d, 30d), `status` (all, high_risk, opportunity, unaccounted, not_analyzed), `sortBy` (rank, publishedAt), `userId`, `role`, `scope` (company, all) | лента новостей с меткой | [api.py:159](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/api.py#L159), [service.py:326](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/service.py#L326) | [17_feed.json](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/examples/17_feed.json) |
+| `GET /api/news/feed` | `companyId`, `period` (24h, 3d, 7d, 30d), `status` (all, high_risk, opportunity, unaccounted, not_analyzed), `sortBy` (rank, publishedAt), `userId`, `role`, `scope` (company, all), `collapse` (true — пересказы одного события в одном элементе) | лента новостей с меткой | [api.py:159](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/api.py#L159), [service.py:326](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/service.py#L326) | [17_feed.json](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/examples/17_feed.json) |
 | `GET /api/news/summary` | `companyId`, `period`, `userId`, `role` | счётчики и до 10 карточек | [api.py:165](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/api.py#L165), [service.py:305](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/service.py#L305) | [08_summary_CFO.json](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/examples/08_summary_CFO.json) |
 | `POST /api/ai/chat` | тело: `companyId`, `message`, `userId`, `role`, `contextFeedItemId` | ответ с цитатами или применённое изменение | [api.py:170](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/api.py#L170), [service.py:232](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/service.py#L232) | [18_chat.json](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/examples/18_chat.json) |
 | `GET /v1/cards/{cardId}` | — | полная карточка: утверждения, источники до строки, трассировка агента | [api.py:91](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/api.py#L91) | [06_card.json](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/examples/06_card.json) |
@@ -130,6 +131,7 @@ uv sync && uv run python -X utf8 -m alfa_ml.api     # или: docker compose up 
 | `hiddenByProfile` | карточка есть, но профиль пользователя её скрыл |
 | `type`, `source`, `url`, `publishedAt`, `importance` | тип (`news`), источник, ссылка, дата публикации, важность для бизнеса 1–5 |
 | `sourceLogo`, `imageUrl` | всегда `null`: ML их не знает |
+| `storyId`, `sameEvent` | сюжет: другие публикации о том же событии (`id`, `title`, `source`, `url`, `publishedAt`, `cardId`, `sameEventWhy` — почему склеено). Элемент ленты — публикация с карточкой и самым высоким рангом |
 
 Без `scope=all` лента содержит только новости, связанные с компанией.
 
@@ -166,7 +168,7 @@ uv sync && uv run python -X utf8 -m alfa_ml.api     # или: docker compose up 
 | `type: alfa_analytics` в ленте | отчёты Альфа-Банка в ленту не попадают, только как источники внутри карточек | обсудить |
 | Проверка доступа к `result_id` и компании | ML не проверяет JWT: доверяет шлюзу или Account | бэкенд |
 | Business-Impact-Service | репозиторий пуст; результаты хранит ML (SQLite в `state/`) | Baben |
-| Склейка дублей новостей | нет: одна новость в пересказе разных источников — разные карточки | ML |
+| Склейка дублей новостей | эвристика без LLM ([stories.py](https://github.com/Alfa-future-hack-okoAI/ml/blob/dev/alfa_ml/stories.py)): общий шаблон + совпали ключевые поля его таблицы + 24 ч. На 736 новостях склеено 19 пересказов в 6 сюжетов, ложных склеек при ручном просмотре не найдено; полнота не измерена | ML |
 
 ## Проверить у себя
 

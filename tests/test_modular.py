@@ -170,3 +170,30 @@ def test_replay_without_key_answers_from_cache_and_refuses_new_calls(monkeypatch
         llm.ask_json("chat", "s", "другой вопрос")
     r = TestClient(app).post("/api/ai/chat", json={"companyId": data.demo_companies()[0], "message": "Что говорит банк?"})
     assert r.status_code == 503 and "replay" in r.json()["detail"]
+
+
+def _art(nid, title, hours, template, table, entities=("Банк России",)):
+    t0 = datetime(2026, 10, 23, 10, tzinfo=timezone.utc)
+    from datetime import timedelta
+    return ProcessedArticle(news_id=nid, event_id=nid, title=title, url=None, published_at=t0 + timedelta(hours=hours),
+                            source="interfax", summary=title, importance=4, entities=list(entities),
+                            templates=[TemplateHit(template_id=template, template_version=1, confidence=0.9,
+                                                   table=[TableValue(name=k, value=v) for k, v in table.items()])])
+
+
+def test_stories_merge_same_event_by_template_table_not_by_topic():
+    from alfa_ml import stories
+    rate = {"rate_new": 14, "rate_change_pp": 0, "direction": "hold", "signal": "tighter"}
+    arts = [
+        _art("a", "Банк России сохранил ключевую ставку на уровне 14%", 0, "key_rate", rate),
+        _art("b", "ЦБ сохранил ставку 14% и ужесточил сигнал", 2, "key_rate", {**rate, "signal": "neutral"}),
+        _art("c", "ЦБ сохранил ставку 14%: реакция рынка", 30, "key_rate", rate),             # другой день
+        _art("d", "ЦБ отметил риски инфляции", 1, "key_rate", {**rate, "rate_new": None}),   # уровень не указан
+        _art("e", "Аэропорт Казани приостановил работу", 0, "generic", {"effect": "negative"}, ()),
+        _art("f", "Аэропорт Пскова приостановил работу", 1, "generic", {"effect": "negative"}, ()),
+        _art("g", "Аэропорт Пскова приостановил работу", 1, "generic", {"effect": "negative"}, ()),
+    ]
+    g = stories.group(arts)
+    assert g["a"]["story_id"] == g["b"]["story_id"] == "a" and "rate_new=14.0" in g["b"]["why"]
+    assert "c" not in g and "d" not in g and "e" not in g
+    assert g["g"]["story_id"] == "f" and "почти тот же текст" in g["g"]["why"]

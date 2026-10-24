@@ -10,6 +10,7 @@ table:
   - {name: rate_change_pp, type: number, description: "Изменение ставки, п.п. (0 — без изменений, если есть)"}
   - {name: direction, type: enum, values: [up, down, hold, unknown], description: "Направление: повышение, снижение, сохранение"}
   - {name: signal, type: enum, values: [tighter, softer, neutral, unknown], description: "Тон сигнала о будущих решениях"}
+story_key: [rate_new, rate_change_pp, direction]   # одно решение ЦБ: уровень, шаг, направление
 calculations:
   money_stays_expensive: "t.direction in ('up', 'hold') or t.signal == 'tighter'"
 rules:

@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 
 import yaml
 
-from alfa_ml import config, data, features, llm, sources, store
+from alfa_ml import config, data, features, llm, sources, stories, store
 from alfa_ml import pipeline as pl
 from alfa_ml import templates as tpl
 from alfa_ml.contracts import AiPreparationRequested, Card, CollectedNews, Profile, ProfileView
@@ -82,13 +82,19 @@ def _pick(ev: AiPreparationRequested, uid: str, company: dict, p: Profile) -> tu
     Уровень и тему карточки правила шаблонов дают без LLM — новости, которые профиль скроет (ниже min_level,
     скрытая тема), пропускаются до построения карточки: иначе деньги уходят на пустой экран."""
     arts = store.articles(ev.selection.lookback_hours, pl.TRIAGE_MIN)
+    story = stories.group(arts)
     matches = sorted(((pl.match(a, uid, company), a) for a in arts if a.templates), key=lambda x: (-x[0].score, x[1].event_id))
-    chosen, skipped = [], []
+    chosen, skipped, taken = [], [], {}
     for m, a in matches:
         if len(chosen) >= ev.selection.max_news:
             break
         if m.score < config.MIN_MATCH_SCORE:
             skipped.append({"event_id": a.event_id, "score": m.score, "reason": "слабая связь с компанией"})
+            continue
+        sid = story.get(a.news_id, {}).get("story_id")
+        if sid in taken:                          # пересказ события, по которому карточка уже выбрана
+            skipped.append({"event_id": a.event_id, "score": m.score,
+                            "reason": f"то же событие, что «{taken[sid]}»: {story[a.news_id]['why'] or 'один сюжет'}"})
             continue
         chans = pl.channels(a, uid, company)
         level = max((LEVELS[c.level] for c in chans), default=1)
@@ -97,6 +103,8 @@ def _pick(ev: AiPreparationRequested, uid: str, company: dict, p: Profile) -> tu
             skipped.append({"event_id": a.event_id, "score": m.score, "reason": "профиль роли скрыл бы карточку"})
             continue
         chosen.append((m, a))
+        if sid:
+            taken[sid] = a.title
     return chosen, skipped[:20]
 
 
@@ -133,7 +141,11 @@ def prepare(ev: AiPreparationRequested) -> tuple[dict, dict | None]:
                 if not _budget_left():
                     reason = "дневной бюджет LLM исчерпан — построены не все карточки"
                     break
-                card = pl.build_card(a, uid, instruction=old.instruction if old else None, prev=old)
+                try:
+                    card = pl.build_card(a, uid, instruction=old.instruction if old else None, prev=old)
+                except llm.LLMError as e:          # обрыв провайдера или replay без ключа: отдаём то, что уже есть
+                    reason = f"модель недоступна — построены не все карточки ({str(e)[:120]})"
+                    break
                 store.save_card(card, a.published_at)
                 cards.append(card)
             if chosen and not cards:
@@ -324,19 +336,22 @@ STATUS_LABELS = {"high_risk": "Высокий риск", "opportunity": "Воз�
 
 
 def feed(company_id: str, p: Profile, period: str = "24h", scope: str = "company", status: str = "all",
-         sort_by: str = "rank") -> list[dict]:
+         sort_by: str = "rank", collapse: bool = True) -> list[dict]:
     """Лента новостей с меткой для компании.
 
     scope=company — новости, связанные с компанией (балл связи ≥ MIN_MATCH_SCORE или уже есть карточка);
     scope=all — все разобранные новости за период.
     status: high_risk / opportunity / unaccounted (карточка есть, правила шаблонов не сработали) /
     not_analyzed (карточки для компании ещё нет: её строят по запросу company.ai-preparation.requested).
+    collapse — пересказы одного события (alfa_ml/stories.py) сворачиваются под главный элемент в sameEvent.
     """
     hours = PERIOD_HOURS.get(period, 24)
     cards = {c.event_id: c for c in store.cards(company_id, hours)}
     company = data.context(company_id)[0] if scope == "company" else None
     out = []
-    for a in store.articles(hours, 1):
+    arts = store.articles(hours, 1)
+    story = stories.group(arts) if collapse else {}
+    for a in arts:
         c = cards.get(a.event_id)
         score = c.score if c else (pl.match(a, company_id, company).score if company and a.templates else 0.0)
         if scope == "company" and not c and score < config.MIN_MATCH_SCORE:
@@ -349,13 +364,36 @@ def feed(company_id: str, p: Profile, period: str = "24h", scope: str = "company
                     "status": st, "statusLabel": STATUS_LABELS[st],
                     "rank": points(v.rank) if v else None, "rankRaw": v.rank if v else 0.0,
                     "matchScore": round(score, 3), "cardId": c.card_id if c else None,
-                    "hiddenByProfile": bool(c and not v), "importance": a.importance})
+                    "hiddenByProfile": bool(c and not v), "importance": a.importance,
+                    "storyId": story.get(a.news_id, {}).get("story_id"), "sameEventWhy": story.get(a.news_id, {}).get("why")})
+    if collapse:
+        out = _collapse(out)
     if status != "all":
         out = [x for x in out if x["status"] == status]
     out.sort(key=(lambda x: x["publishedAt"] or "") if sort_by == "publishedAt" else
              (lambda x: (x["rankRaw"], x["matchScore"], x["publishedAt"] or "")), reverse=True)
     for i, x in enumerate(out, 1):
         x["position"] = i
+    return out
+
+
+def _collapse(items: list[dict]) -> list[dict]:
+    """Сюжет → один элемент ленты: с карточкой и самым высоким рангом; остальные публикации — в sameEvent."""
+    by_story, out = {}, []
+    for x in items:
+        if x["storyId"]:
+            by_story.setdefault(x["storyId"], []).append(x)
+        else:
+            out.append(x)
+    for group in by_story.values():
+        group.sort(key=lambda x: (x["cardId"] is not None, x["rankRaw"], x["matchScore"], x["importance"]), reverse=True)
+        head = group[0]
+        head["sameEvent"] = [{k: y[k] for k in ("id", "title", "source", "url", "publishedAt", "cardId", "sameEventWhy")}
+                             for y in group[1:]]
+        out.append(head)
+    for x in out:
+        x.setdefault("sameEvent", [])
+        x.pop("sameEventWhy", None)
     return out
 
 

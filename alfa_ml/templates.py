@@ -49,6 +49,7 @@ class Template(BaseModel):
     relevance: list[Boost] = []
     bank_query: str = ""
     card_guidance: str = ""
+    story_key: list[str] = []     # поля таблицы, совпадение которых значит «то же событие» (alfa_ml/stories.py)
     author: str = "team"
     scope: list[str] = []         # пусто — для всех компаний; иначе только для перечисленных company_id
 
@@ -98,6 +99,8 @@ def validate(text: str) -> Template:
             raise ValueError(f"выражение «{e}»: {err}")
         except Exception:
             pass   # на пустых данных выражение может упасть по типам — синтаксис при этом верный
+    if bad := [k for k in t.story_key if k not in known["t"]]:
+        raise ValueError(f"story_key: полей {', '.join(bad)} нет в таблице шаблона")
     for u in {u for r in t.rules for u in r.uses} | {u for b in t.relevance for u in b.uses}:
         if u not in known["c"]:
             raise ValueError(f"uses: признака «{u}» нет в реестре features/*.yaml")

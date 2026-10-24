@@ -9,6 +9,7 @@ table:
   - {name: commodity, type: text, description: "Какое сырьё или товар"}
   - {name: price_move, type: enum, values: [up, down, stable, unknown], description: "Цена растёт / падает"}
   - {name: move_pct, type: number, description: "Изменение цены, % (если есть)"}
+story_key: [commodity, price_move]   # какое сырьё и куда цена
 calculations:
   fuel_or_metal_supplier_share: "share(c.suppliers, ['B', 'C', 'G'])"
 rules:

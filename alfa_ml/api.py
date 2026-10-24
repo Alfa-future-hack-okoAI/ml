@@ -86,8 +86,8 @@ def get_news(news_id: str):
                      "status=not_analyzed — новость подходит компании, но карточку ещё не строили; cardId=null. "
                      "Полная карточка — GET /v1/cards/{cardId}.")
 def feed(company_id: str, role: str = "CEO", user_id: str | None = None, profile_id: str | None = None, period: str = "24h",
-         scope: str = "company", status: str = "all", sort_by: str = "rank"):
-    return service.feed(company_id, _profile(profile_id, role, company_id, user_id), period, scope, status, sort_by)
+         scope: str = "company", status: str = "all", sort_by: str = "rank", collapse: bool = True):
+    return service.feed(company_id, _profile(profile_id, role, company_id, user_id), period, scope, status, sort_by, collapse)
 
 
 @app.get("/v1/summary", summary="Сводка: счётчики и карточки «самое важное» (форма GET /api/news/summary)")
@@ -165,8 +165,8 @@ def chat(m: ChatIn):
 # ── пути и параметры в форме front-api.md и репозитория frontend (camelCase) ──
 @app.get("/api/news/feed", summary="= GET /v1/feed в форме front-api.md: companyId, period, status, sortBy")
 def front_feed(companyId: str, period: str = "24h", status: str = "all", sortBy: str = "rank", role: str = "CEO",
-               userId: str | None = None, scope: str = "company"):
-    return feed(companyId, role, userId, None, period, scope, status, sortBy)
+               userId: str | None = None, scope: str = "company", collapse: bool = True):
+    return feed(companyId, role, userId, None, period, scope, status, sortBy, collapse)
 
 
 @app.get("/api/news/summary", summary="= GET /v1/summary в форме front-api.md")

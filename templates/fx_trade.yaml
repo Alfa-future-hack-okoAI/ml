@@ -11,6 +11,7 @@ table:
   - {name: move_pct, type: number, description: "Изменение курса, % (если есть)"}
   - {name: countries, type: text, description: "Страны, которых касается новость, через запятую"}
   - {name: trade_barrier, type: bool, description: "Новость о новых пошлинах, ограничениях, санкциях или проблемах с платежами"}
+story_key: [rub_move, trade_barrier]   # движение рубля и есть ли новый барьер в торговле
 calculations:
   country_overlap: "any_in(c.fts_countries, a.countries)"
 rules:
