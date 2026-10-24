@@ -99,11 +99,14 @@
   expr: r.okfs_name
   from: [okfs_name]
 
+# По словарю кейса NEGATIVEMARK — «наличие признака ключевого собственника», а не «негатив»; смысл неясен
+# (DATA.md, ловушка 12). В модель не идёт: карточки писали клиенту «уточните, какая негативная отметка у компании».
 - name: negative_mark
-  title: Негативная отметка
+  title: Признак ключевого собственника (NEGATIVEMARK, смысл не раскрыт организаторами)
   type: bool
   expr: bool(r.negativemark)
   from: [negativemark]
+  prompt: false
 
 - name: has_rko
   title: Есть РКО в Альфа-Банке

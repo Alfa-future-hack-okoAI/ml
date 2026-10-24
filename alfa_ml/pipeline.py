@@ -259,7 +259,9 @@ def build_card(a: ProcessedArticle, uid: str, instruction: str | None = None, pr
             p_news, p_bank = _replan(a, best[0], bank, store, al, p_news, p_bank, query, tr)
         t0 = time.time()
         try:
-            draft, meta = ask("card", news=p_news, company=p_company, channels=p_chans,
+            # дата нужна модели, чтобы прогноз банка о прошедшем событии («пауза 23 октября») не звучал как текущий
+            today = (datetime.fromisoformat(config.AS_OF) if config.AS_OF else datetime.now(timezone.utc)).strftime("%d.%m.%Y")
+            draft, meta = ask("card", today=today, news=p_news, company=p_company, channels=p_chans,
                               bank=p_bank, guidance=guidance, feedback=feedback, instruction=instruction)
         except llm.LLMError as e:
             if best is not None:              # первая попытка есть — оставляем её

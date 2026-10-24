@@ -313,13 +313,28 @@ def highlight(v: ProfileView, p: Profile | None = None, position: int | None = N
             "citations": _src_out(c, all_ids),
         },
         "dataUsed": data_used(c, p or (store.profile(v.profile_id) if v.profile_id else None)),
-        "blocksOrder": v.blocks, "disclaimer": c.disclaimer, "generatedBy": c.generated_by, "card": c.model_dump(mode="json"),
+        "blocksOrder": v.blocks, "disclaimer": config.DISCLAIMER, "generatedBy": c.generated_by, "card": c.model_dump(mode="json"),
     }
+
+
+def _one_per_story(vs: list[ProfileView]) -> list[ProfileView]:
+    """«Самое важное» — одна карточка на событие: иначе решение ЦБ в пересказах разных СМИ занимало все пять мест,
+    а отраслевые новости компании до экрана не доходили. Остальные карточки сюжета — в ленте, в sameEvent."""
+    news_of = {v.card.event_id: a.news_id for v in vs if (a := store.article(v.card.event_id))}
+    story = stories.group([a for e in news_of if (a := store.article(e))])
+    seen, out = set(), []
+    for v in vs:                                   # vs уже по убыванию ранга — остаётся лучшая карточка сюжета
+        nid = news_of.get(v.card.event_id, v.card.event_id)
+        sid = story.get(nid, {}).get("story_id") or nid
+        if sid not in seen:
+            seen.add(sid)
+            out.append(v)
+    return out
 
 
 def summary(company_id: str, p: Profile, period: str = "24h") -> dict:
     hours = PERIOD_HOURS.get(period, 24)
-    vs = feed_views(company_id, p, hours)
+    vs = _one_per_story(feed_views(company_id, p, hours))
     f = data.context(company_id)[0]
     return {
         "calculatedAt": datetime.now(timezone.utc).isoformat(),
