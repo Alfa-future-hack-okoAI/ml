@@ -12,6 +12,8 @@
 !/pyproject.toml
 !/uv.lock
 !/Dockerfile
+!/.github/
+!/ci/
 !/compose.yaml
 !/alfa_ml/
 !/templates/
