@@ -1,0 +1,46 @@
+id: demand
+version: 1
+title: Потребительский и инвестиционный спрос, инфляция
+description: >
+  Инфляция, потребление, розничные продажи, доходы населения, рынок труда, зарплаты, рост или
+  охлаждение экономики, ВВП, деловая активность, спрос в конкретных отраслях.
+keywords: [инфляц, потреблени, спрос, ВВП, зарплат, рынок труда, розничн, продажи, экономик]
+table:
+  - {name: demand_move, type: enum, values: [up, down, mixed, unknown], description: "Спрос растёт / падает"}
+  - {name: inflation_move, type: enum, values: [up, down, stable, unknown], description: "Инфляция ускоряется / замедляется"}
+  - {name: sectors, type: text, description: "Отрасли, о которых говорится в новости"}
+story_key: [demand_move, inflation_move]
+calculations: {}
+rules:
+  - when: "c.okved_section in ('G', 'I') and t.demand_move == 'down'"
+    status: high_risk
+    level: medium
+    channel: Выручка от продаж
+    because: "Торговля и услуги первыми теряют выручку при охлаждении спроса"
+    uses: [okved_section]
+  - when: "c.okved_section in ('G', 'I') and t.demand_move == 'up'"
+    status: opportunity
+    level: medium
+    channel: Выручка от продаж
+    because: "Рост спроса поддерживает продажи торговли и услуг"
+    uses: [okved_section]
+  - when: "c.has_payroll and t.inflation_move == 'up'"
+    status: high_risk
+    level: low
+    channel: Фонд оплаты труда
+    because: "У компании зарплатный проект; ускорение инфляции давит на зарплаты"
+    uses: [has_payroll]
+  - when: "c.buyer_concentration and t.demand_move == 'down'"
+    status: high_risk
+    level: medium
+    channel: Зависимость от крупного покупателя
+    because: "Больше 40% поступлений — от одного плательщика; при спаде его закупки могут сократиться"
+    uses: [buyer_concentration]
+relevance:
+  - {when: "True", weight: 0.15, why: "Спрос и инфляция влияют на всех", uses: []}
+  - {when: "c.okved_section in ('G', 'I')", weight: 0.4, why: "Торговля и услуги напрямую зависят от спроса", uses: [okved_section]}
+  - {when: "c.has_payroll", weight: 0.1, why: "Есть зарплатный проект", uses: [has_payroll]}
+  - {when: "c.buyer_concentration", weight: 0.15, why: "Высокая зависимость от одного покупателя", uses: [buyer_concentration]}
+bank_query: потребление спрос инфляция прогноз рынок труда
+card_guidance: >
+  Покажи, через что спрос доходит до выручки этой компании (её отрасль, концентрация покупателей).

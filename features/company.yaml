@@ -1,0 +1,272 @@
+# Признаки компании — таблица метрик, на которых работают правила шаблонов (в шаблонах: c.<name>).
+#
+# Каждый признак считается формулой expr над сырыми полями компании r и уже посчитанными признаками f.
+# Сырые поля одинаковы для обоих источников: CSV организаторов (df_Uid_data_hack.csv, df_Uid_payment_hack.csv)
+# и context из Account-Service (те же имена колонок строчными буквами). Список сырых полей — alfa_ml/data.py RAW_FIELDS.
+#
+# text — как признак показывается пользователю и модели (Jinja2: v — значение, r — сырые поля).
+# Это предложение-источник: на него ссылаются правила и карточка, его цитирует модель.
+# prompt: false — признак есть в таблице для пользователя и в правилах, но не в промпте модели.
+# labels — подписи кодов (коды business_profile из Account-Service: USN → «упрощённая (УСН)»).
+# editable: false — пользователь не может переписать значение из чата (идентификаторы, расчёты по платежам).
+# Добавить признак: дописать блок сюда или в отдельный файл features/*.yaml; через чат — операция add_feature.
+
+- name: company_name
+  title: Название
+  type: text
+  expr: r.name
+  from: [name]
+  editable: false
+
+- name: okved_code
+  title: Основной ОКВЭД
+  type: text
+  expr: r.mainokved_code
+  from: [mainokved_code, mainokved_name]
+  text: "Основной ОКВЭД {{ v }} — {{ r.mainokved_name }}"
+
+- name: okved_name
+  title: Название основного ОКВЭД
+  type: text
+  expr: r.mainokved_name
+  from: [mainokved_name]
+  editable: false
+  prompt: false          # уже есть в тексте okved_code — модели не дублируем
+
+- name: okved_section
+  title: Раздел ОКВЭД
+  type: text
+  expr: okved_section(r.mainokved_code)
+  from: [mainokved_code]
+  text: "Раздел ОКВЭД {{ v }} — {{ section_name(v) }}"
+
+- name: region
+  title: Регион
+  type: text
+  expr: r.region
+  from: [region, city]
+  text: "Регион регистрации: {{ v }}, {{ r.city }}"
+
+- name: revenue
+  title: Выручка компании за 2025 год
+  type: number
+  expr: r.revenue_company
+  from: [revenue_company]
+  text: "Выручка компании за 2025 год: {{ rub(v) }}"
+
+- name: group_revenue
+  title: Выручка группы компаний
+  type: number
+  expr: r.group_revenue
+  from: [group_id, revenue_company]
+  text: "Выручка группы {{ r.group_id }}: {{ rub(v) }}"
+  editable: false
+
+- name: is_large
+  title: Крупный бизнес (выручка группы > 15 млрд ₽)
+  type: bool
+  expr: "r.is_large if r.is_large is not None else num(f.group_revenue or f.revenue) > 15e9"   # is_large — из ml_context Account-Service
+  from: [group_revenue, revenue_company]
+  editable: false
+
+- name: client_type
+  title: Статус клиента банка
+  type: text
+  expr: r.cl_type
+  from: [cl_type]
+
+- name: workers
+  title: Численность сотрудников (ФНС)
+  type: text
+  expr: r.amount_workers_fns_gradation
+  from: [amount_workers_fns_gradation]
+
+- name: age
+  title: Возраст компании, лет
+  type: text
+  expr: r.company_age_years_gradation
+  from: [company_age_years_gradation]
+
+- name: stage
+  title: Стадия развития
+  type: text
+  expr: r.eco_mark_label
+  from: [eco_mark_label]
+
+- name: ownership
+  title: Форма собственности
+  type: text
+  expr: r.okfs_name
+  from: [okfs_name]
+
+- name: negative_mark
+  title: Негативная отметка
+  type: bool
+  expr: bool(r.negativemark)
+  from: [negativemark]
+
+- name: has_rko
+  title: Есть РКО в Альфа-Банке
+  type: bool
+  expr: bool(r.cl_product_rko_mark)
+  from: [cl_product_rko_mark]
+
+- name: has_guarantee
+  title: Есть банковские гарантии
+  type: bool
+  expr: bool(r.cl_product_gar_mark)
+  from: [cl_product_gar_mark]
+
+- name: has_credit
+  title: Есть кредит
+  type: bool
+  expr: bool(r.cl_product_loa_mark)
+  from: [cl_product_loa_mark]
+
+- name: has_leasing
+  title: Есть лизинг
+  type: bool
+  expr: bool(r.cl_product_lea_mark)
+  from: [cl_product_lea_mark]
+
+- name: has_deposit
+  title: Есть депозит
+  type: bool
+  expr: bool(r.cl_product_dep_mark)
+  from: [cl_product_dep_mark]
+
+- name: has_payroll
+  title: Есть зарплатный проект
+  type: bool
+  expr: bool(r.cl_product_zpp_mark)
+  from: [cl_product_zpp_mark]
+
+- name: has_factoring
+  title: Есть факторинг
+  type: bool
+  expr: bool(r.factoring_mark)
+  from: [factoring_mark]
+
+- name: has_foreign_trade
+  title: Ведёт внешнеэкономическую деятельность (ФТС)
+  type: bool
+  expr: bool(r.fts_flag) or len(r.fts_countries or []) > 0
+  from: [fts_flag, fts_country_name]
+
+- name: fts_countries
+  title: Страны ВЭД
+  type: list
+  expr: r.fts_countries or []
+  from: [fts_country_name]
+  text: "Страны внешнеэкономической деятельности: {{ v | join(', ') if v else 'нет данных ФТС' }}"
+
+- name: buyers
+  title: Поступления от покупателей с 1 января (кто платит компании)
+  type: object
+  expr: r.buyers
+  from: [payments]
+  editable: false
+  # при покрытии < 5% выручки долю крупнейшего не показываем: модель делала из неё «выручка зависит от одного покупателя»
+  text: >-
+    {% set cov = (v.total_rub / r.revenue_company) if r.revenue_company else None %}{% if cov is not none and cov < 0.05 %}Поступления
+    от покупателей через Альфа-Банк с 1 января: {{ rub(v.total_rub) }} от {{ v.count }} плательщиков — это {{ pct(cov) }} выручки
+    компании. О структуре выручки и зависимости от покупателей по этим данным судить нельзя{% else %}Поступления от покупателей
+    (кто платит компании) с 1 января: {{ rub(v.total_rub) }} от {{ v.count }} плательщиков;
+    доля крупнейшего покупателя — {{ pct(v.top1_share) }}; отрасль известна для {{ pct(v.known_share) }} суммы;
+    разделы ОКВЭД покупателей (раздел — широкая группа отраслей, не конкретная отрасль): {{ sections(v.sections) }}{% endif %}
+
+- name: suppliers
+  title: Платежи поставщикам с 1 января (кому платит компания)
+  type: object
+  expr: r.suppliers
+  from: [payments]
+  editable: false
+  text: >-
+    {% set cov = (v.total_rub / r.revenue_company) if r.revenue_company else None %}{% if cov is not none and cov < 0.05 %}Платежи
+    поставщикам через Альфа-Банк с 1 января: {{ rub(v.total_rub) }} {{ v.count }} получателям — это {{ pct(cov) }} выручки
+    компании. О структуре закупок и зависимости от поставщиков по этим данным судить нельзя{% else %}Платежи поставщикам
+    (кому платит компания) с 1 января: {{ rub(v.total_rub) }} {{ v.count }} получателям;
+    доля крупнейшего поставщика — {{ pct(v.top1_share) }}; отрасль известна для {{ pct(v.known_share) }} суммы;
+    разделы ОКВЭД поставщиков (раздел — широкая группа отраслей, не конкретная отрасль): {{ sections(v.sections) }}{% endif %}
+
+# Платежи в выборке — только через Альфа-Банк. У части крупных компаний они покрывают < 0,2% выручки:
+# «74% поступлений от одного покупателя» по 95 млн ₽ при выручке 105 млрд ₽ ничего не говорит о выручке.
+- name: buyers_coverage
+  title: Какая доля выручки видна по поступлениям через банк
+  type: number
+  expr: "round(num(f.buyers.total_rub) / num(f.revenue), 4) if num(f.revenue) > 0 else None"
+  from: [payments, revenue_company]
+  editable: false
+  text: "По поступлениям через Альфа-Банк видно {{ pct(v) }} выручки компании"
+
+- name: suppliers_coverage
+  title: Платежи поставщикам через банк в долях выручки
+  type: number
+  expr: "round(num(f.suppliers.total_rub) / num(f.revenue), 4) if num(f.revenue) > 0 else None"
+  from: [payments, revenue_company]
+  editable: false
+  text: "Платежи поставщикам через Альфа-Банк — {{ pct(v) }} выручки компании"
+
+- name: buyer_concentration
+  title: Выручка зависит от одного покупателя (доля крупнейшего ≥ 40%, видно ≥ 5% выручки)
+  type: bool
+  expr: "(num(f.buyers.top1_share) >= 0.4) if num(f.buyers_coverage) >= 0.05 else None"   # мало данных — не знаем
+  from: [payments, revenue_company]
+  editable: false
+
+- name: supplier_concentration
+  title: Закупки зависят от одного поставщика (доля крупнейшего ≥ 40%, платежи ≥ 5% выручки)
+  type: bool
+  expr: "(num(f.suppliers.top1_share) >= 0.4) if num(f.suppliers_coverage) >= 0.05 else None"
+  from: [payments, revenue_company]
+  editable: false
+
+# ── бизнес-профиль: заполняет Account-Service или сам пользователь из чата ──
+- name: tax_regime
+  title: Налоговый режим
+  type: text
+  expr: r.tax_regime
+  from: [tax_regime]
+  labels: {OSNO: общая система (ОСНО), USN: упрощённая (УСН), ESXH: ЕСХН, PSN: патентная (ПСН), NPD: налог на проф. доход (НПД), AUSN: автоматизированная УСН}
+
+- name: sales_model
+  title: Модель продаж
+  type: text
+  expr: r.sales_model
+  from: [sales_model]
+  labels: {B2B: продажи бизнесу (B2B), B2C: продажи физлицам (B2C), B2G: продажи госзаказчикам (B2G)}
+
+- name: primary_sales_channel
+  title: Основной канал продаж
+  type: text
+  expr: r.primary_sales_channel
+  from: [primary_sales_channel]
+  labels: {marketplace: маркетплейс}
+
+- name: key_vulnerability
+  title: Главная уязвимость бизнеса
+  type: text
+  expr: r.key_vulnerability
+  from: [key_vulnerability]
+  labels: {Import_Exchange_Rate: зависимость от импорта и курса, High_Reliance_Loans_Leasing: высокая зависимость от кредитов и лизинга}
+
+- name: seasonality
+  title: Сезонность
+  type: text
+  expr: r.seasonality
+  from: [seasonality]
+  labels: {Steady_Year: равномерно в течение года, Summer/Spring_Peak: пик весной и летом, Winter/Autumn_Peak: пик осенью и зимой}
+
+- name: ceo_goal
+  title: Цель руководителя
+  type: text
+  expr: r.ceo_goal
+  from: [ceo_goal]
+  labels: {Aggressive_Growth_Scaling: активный рост и масштабирование, Maintaining_Market_Position_Cost_Optimization: удержание позиций и оптимизация затрат, Achieving_Profitability_Resolving_Cash_Flow_Issues: выход на прибыльность и решение проблем с денежным потоком}
+
+- name: user_notes
+  title: Уточнения пользователя о компании
+  type: list
+  expr: "[]"
+  from: []
+  text: "Со слов пользователя: {{ v | join('; ') }}"

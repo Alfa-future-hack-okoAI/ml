@@ -1,0 +1,17 @@
+{
+  "event_id": "1acc2774-ff1a-5bc9-ab9a-b3ee98df2a21",
+  "event_type": "company.ai-preparation.completed",
+  "version": 1,
+  "occurred_at": "2026-10-23T18:23:39.568324+00:00",
+  "request_id": "316c4d7e-185e-46c4-9076-bee3f7b94e23",
+  "company_id": "73639047-734d-53e7-9753-8f70e9b7df25",
+  "role": "собственник бизнеса",
+  "context_version": "sha256:6e610242c5c4a96244d9b34fe0dc1d7f21c6b7d83a0e5c5532a177be19eb47ed",
+  "result": {
+    "result_id": "49ee50ab-1b38-4b65-9bb1-984af719bc8c",
+    "news_revision": "n5:110ad5914b38e090",
+    "pipeline_version": "ml-0.3+d71d9d617518",
+    "generated_at": "2026-10-23T18:23:39.557714+00:00"
+  },
+  "error": null
+}

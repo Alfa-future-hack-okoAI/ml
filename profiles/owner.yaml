@@ -1,0 +1,19 @@
+profile_id: preset:OWNER
+version: 1
+role: OWNER
+title: Собственник
+aliases: [собственник бизнеса, собственник]
+channel_weights:
+  regulation: 1.3
+  fx_trade: 1.2
+focus_topics: []
+muted_templates: []
+pinned_events: []
+hidden_events: []
+block_order:
+- what_happened
+- why_important
+- consequences
+- bank_view
+- actions
+min_level: medium

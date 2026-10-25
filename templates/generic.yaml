@@ -1,0 +1,37 @@
+id: generic
+version: 1
+title: Отраслевое событие (запасной шаблон)
+description: >
+  Любое значимое для бизнеса событие, не подходящее под другие шаблоны: новости отрасли, крупные
+  сделки, аварии, технологии, логистика, рынок труда отдельной отрасли.
+keywords: []
+table:
+  - {name: effect, type: enum, values: [positive, negative, mixed, unknown], description: "Для бизнеса отрасли это скорее хорошо / плохо"}
+  - {name: sectors, type: text, description: "Отрасли, о которых новость"}
+calculations: {}
+rules:
+  - when: "a.okved_hit and t.effect == 'negative'"
+    status: high_risk
+    level: low
+    channel: Отраслевой риск
+    because: "Событие касается отрасли компании и скорее негативно"
+    uses: [okved_section]
+  - when: "a.okved_hit and t.effect == 'positive'"
+    status: opportunity
+    level: low
+    channel: Отраслевая возможность
+    because: "Событие касается отрасли компании и скорее позитивно"
+    uses: [okved_section]
+  - when: "a.okved_hit and t.effect in ('mixed', 'unknown')"
+    status: unaccounted
+    level: low
+    channel: Отраслевое событие
+    because: "Событие касается отрасли компании, направление влияния неясно"
+    uses: [okved_section]
+relevance:
+  - {when: "a.okved_hit", weight: 0.45, why: "Новость о разделе ОКВЭД компании", uses: [okved_section]}
+  - {when: "a.counterparty_hit > 0.2", weight: 0.25, why: "Новость об отрасли, на которую приходится заметная доля платежей контрагентов", uses: [buyers, suppliers]}
+  - {when: "a.region_hit", weight: 0.15, why: "Новость о регионе компании", uses: [region]}
+bank_query: ""
+card_guidance: >
+  Шаблон запасной: будь осторожен с выводами; если связь с компанией косвенная — оформляй её как гипотезу.
