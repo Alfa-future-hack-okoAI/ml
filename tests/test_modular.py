@@ -1,0 +1,258 @@
+"""Модульность и прозрачность: реестр признаков, контекст из Account-Service, правки пользователя,
+проверка шаблонов и признаков, карточки по запросу (без LLM и RabbitMQ)."""
+import json
+import uuid
+from datetime import datetime, timezone
+
+import pytest
+
+from alfa_ml import config, data, features, pipeline, service, store
+from alfa_ml import templates as tpl
+from alfa_ml.contracts import AiPreparationRequested, ProcessedArticle, TableValue, TemplateHit
+
+EVENT = json.loads((config.ROOT / "examples" / "10_ai_preparation_requested.json").read_text(encoding="utf-8"))
+UID = EVENT["company_id"]
+
+
+def test_csv_features_have_formula_and_source():
+    uid = data.demo_companies()[0]
+    f, src, rows = data.context(uid)
+    row = next(r for r in rows if r.name == "has_leasing")
+    assert row.formula == "bool(r.cl_product_lea_mark)" and row.origin == "data"
+    assert f["has_leasing"] == (row.value is True)
+    assert f"company:{uid}:okved_code" in src and f["okved_section"] == "G"
+
+
+def test_event_context_becomes_same_features():
+    raw = data.raw_from_event(EVENT["context"])
+    f, src, rows = features.compute(raw, UID)
+    assert f["okved_section"] == "G" and f["region"] == "Калининградская область"
+    assert f["revenue"] == pytest.approx(7013488.0) and f["company_name"].startswith("СтройСнаб")
+    assert f["suppliers"]["total_rub"] == pytest.approx(45006000.0) and f["supplier_concentration"] is True
+    assert f["buyers"]["count"] == 0 and all(r.origin == "account" for r in rows)
+
+
+def test_user_override_is_a_layer_with_its_own_source_and_revert():
+    store.save_company(UID, "U_218989", "v1", data.raw_from_event(EVENT["context"]))
+    done = service.apply_company_ops(UID, [{"op": "set_company_field", "field": "tax_regime", "value": "УСН"},
+                                           {"op": "set_company_field", "field": "buyers", "value": {}},   # не редактируется
+                                           {"op": "add_company_note", "text": "Основной покупатель — федеральные сети"}], by="test")
+    assert len(done) == 2
+    f, src, rows = data.context(UID)
+    assert f["tax_regime"] == "УСН" and f"user:{UID}:tax_regime" in src
+    assert "федеральные сети" in src[f"user:{UID}:user_notes"].text
+    assert next(r for r in rows if r.name == "tax_regime").origin == "user"
+    v = next(o for o in store.override_history(UID) if o["name"] == "tax_regime")["version"]
+    service.apply_company_ops(UID, [{"op": "revert", "version": v}], by="test")
+    assert data.context(UID)[0]["tax_regime"] is None
+
+
+def test_template_with_unknown_feature_rejected():
+    bad = ("id: t1\ntitle: x\ndescription: x\ntable: [{name: price, type: number, description: x}]\n"
+           "rules:\n  - {when: 'c.has_kredit and t.price > 1', status: high_risk, level: low, channel: x, because: x}\n")
+    with pytest.raises(ValueError, match="has_kredit"):
+        tpl.validate(bad)
+    with pytest.raises(ValueError, match="t.cost"):
+        tpl.validate(bad.replace("c.has_kredit and t.price", "c.has_credit and t.cost"))
+
+
+def test_feature_validation_and_user_scope():
+    with pytest.raises(ValueError, match="r.revenu"):
+        features.validate("name: big\ntitle: x\nexpr: r.revenu > 1\n", data.RAW_FIELDS)
+    ft = features.validate("name: big_supplier_flow\ntitle: Платежи поставщикам > 10 млн\ntype: bool\n"
+                           "expr: num(f.suppliers.total_rub) > 1e7\nfrom: [payments]\n", data.RAW_FIELDS)
+    features.save(ft.model_copy(update={"author": "user:test", "scope": [UID]}))
+    assert config.USER_FEATURES_FILE.exists()
+    assert data.context(UID)[0]["big_supplier_flow"] is True
+    assert "big_supplier_flow" not in data.context(data.demo_companies()[0])[0]     # чужой компании не касается
+    with pytest.raises(ValueError):
+        features.save(features.Feature(name="has_credit", title="x", expr="True", author="user:test"))   # командный
+
+
+def test_clean_text_removes_internal_aliases():
+    assert pipeline.clean_text("может поддержать выручку (N11), но [B2, C3] осторожно") == "может поддержать выручку, но осторожно"
+    assert pipeline.clean_text("B2B-продажи растут") == "B2B-продажи растут"
+
+
+def test_role_alias_maps_to_preset():
+    assert store.preset_for("финансовый директор").role == "CFO"
+    assert store.preset_for("другие руководители").role == "TOP_MANAGER"
+    assert store.preset_for("непонятно кто").role == "CEO"
+
+
+FINISHED_SCHEMA = json.loads((config.ROOT / "tests" / "contracts" / "company.ai-preparation.finished.v1.schema.json").read_text(encoding="utf-8"))
+REQ_ML = json.loads((config.ROOT / "tests" / "contracts" / "company.ai-preparation.requested.with-ml-context.v1.json").read_text(encoding="utf-8"))
+
+
+def test_prepare_answers_by_account_contract(monkeypatch):
+    """Ответ — строго по JSON-схеме Account-Service; повтор запроса — тот же ответ; кэш по смысловому ключу."""
+    import jsonschema
+    a = ProcessedArticle(news_id="n-prep", event_id="n-prep", title="Налог для оптовой торговли", url=None,
+                         published_at=datetime.now(timezone.utc), source="test", summary="s", importance=4,
+                         okved_sections=["G"],
+                         templates=[TemplateHit(template_id="regulation", template_version=1, confidence=1.0,
+                                                table=[TableValue(name="burden", value="more", source_ids=["news:n-prep:s1"])])])
+    store.save_article(a)
+    built = []
+
+    def fake_build(art, uid, instruction=None, prev=None):
+        c = pipeline.Card(card_id=f"card_{art.event_id}_{uid}", event_id=art.event_id, company_id=uid, status="high_risk",
+                          level="medium", score=0.6, what_happened=[], why_important=[], consequences=[], actions=[],
+                          bank_view=[], channels=pipeline.channels(art, uid, data.context(uid)[0]), factors=[], sources={},
+                          company_features=data.context(uid)[2], disclaimer="", trace=[], created_at=datetime.now(timezone.utc),
+                          context_version=data.context_version(uid))
+        built.append(c.card_id)
+        return c
+    monkeypatch.setattr(pipeline, "build_card", fake_build)
+    body, res = service.prepare(AiPreparationRequested(**EVENT))
+    jsonschema.validate(body, FINISHED_SCHEMA)
+    assert body["event_type"] == "company.ai-preparation.completed" and body["request_id"] == EVENT["request_id"]
+    assert res["card_ids"] == [f"card_n-prep_{UID}"]
+    shown = service.render_result(res, EVENT["requested_by"])
+    assert shown["profile"]["preset"] == "CFO" and 1 <= shown["highlights"][0]["rank"] <= 10
+    used = shown["highlights"][0]["dataUsed"]
+    assert any(r["name"] == "okved_section" and r["value"] == "G" for r in used["companyFeatures"]) and used["rules"][0]["when"]
+    again, _ = service.prepare(AiPreparationRequested(**EVENT))         # повторная доставка того же запроса
+    assert again == body and len(built) == 1
+    ev2 = {**EVENT, "event_id": str(uuid.uuid4()), "request_id": str(uuid.uuid4())}
+    body2, _ = service.prepare(AiPreparationRequested(**ev2))          # новый запрос, тот же смысл — тот же result_id
+    assert body2["result"]["result_id"] == body["result"]["result_id"] and body2["event_id"] != body["event_id"]
+    service.apply_company_ops(UID, [{"op": "set_company_field", "field": "seasonality", "value": "Summer/Spring_Peak"}], by="test")
+    ev3 = {**EVENT, "event_id": str(uuid.uuid4()), "request_id": str(uuid.uuid4())}
+    body3, _ = service.prepare(AiPreparationRequested(**ev3))          # пользователь уточнил данные — новый результат
+    assert body3["result"]["result_id"] != body["result"]["result_id"] and len(built) == 2
+    assert "пик весной и летом" in data.context(UID)[1][f"user:{UID}:seasonality"].text   # код → подпись
+
+
+def test_ml_context_and_excluded_company():
+    import jsonschema
+    raw = data.raw_from_event(REQ_ML["context"])
+    f = features.compute(raw, REQ_ML["company_id"])[0]
+    assert f["is_large"] is True and f["revenue"] == pytest.approx(1580841.0) and f["group_revenue"] == pytest.approx(36887964257.0)
+    assert f["buyers"]["total_rub"] == pytest.approx(3985000.0) and f["buyer_concentration"] is True
+    ex = json.loads(json.dumps(REQ_ML))
+    ex["context"]["ml_context"]["excluded_from_ml"] = True
+    ex["request_id"] = ex["event_id"] = str(uuid.uuid4())
+    body, res = service.prepare(AiPreparationRequested(**ex))
+    jsonschema.validate(body, FINISHED_SCHEMA)
+    assert res is None and body["error"]["code"] == "EXCLUDED_COMPANY"
+
+
+def test_feed_labels_company_news():
+    uid = data.demo_companies()[0]
+    a = ProcessedArticle(news_id="n-feed", event_id="n-feed", title="Ставка сохранена", url=None,
+                         published_at=datetime.now(timezone.utc), source="test", summary="s", importance=4,
+                         templates=[TemplateHit(template_id="fx_trade", template_version=1, confidence=1.0,
+                                                table=[TableValue(name="rub_move", value="weaker")])])
+    far = a.model_copy(update={"news_id": "n-far", "event_id": "n-far", "templates": []})
+    store.save_article(a); store.save_article(far)
+    p = store.profile("t:feed", "CFO")
+    items = {x["id"]: x for x in service.feed(uid, p, "24h")}
+    assert items["n-feed"]["status"] == "not_analyzed" and items["n-feed"]["statusLabel"] == "Не анализировалась"
+    assert "n-far" not in items and "n-far" in {x["id"] for x in service.feed(uid, p, "24h", scope="all")}
+    assert {x["status"] for x in service.feed(uid, p, "24h", status="not_analyzed")} == {"not_analyzed"}
+    assert service.feed(uid, p, "24h", status="high_risk") == [] or all(
+        x["status"] == "high_risk" for x in service.feed(uid, p, "24h", status="high_risk"))
+
+
+def test_replay_without_key_answers_from_cache_and_falls_back_to_rules(monkeypatch):
+    """После дедлайна ключ отключат: готовое — из кэша, новый вызов модели — LLMError, а чат отвечает поиском
+    по источникам с пометкой, а не 503."""
+    from fastapi.testclient import TestClient
+
+    from alfa_ml import llm
+    from alfa_ml.api import app
+
+    monkeypatch.setattr(config, "LLM_MODE", "replay")
+    k = llm._key(config.MODELS["chat"] + ("+r" if config.REASONING["chat"] else ""), "s", "u")
+    llm._db.execute("insert or replace into cache values (?,?,?,?,?)", (k, "m", '{"ok": 1}', 0, 0))
+    assert llm.ask_json("chat", "s", "u")[0] == {"ok": 1}
+    with pytest.raises(llm.LLMError):
+        llm.ask_json("chat", "s", "другой вопрос")
+    r = TestClient(app).post("/api/ai/chat", json={"companyId": data.demo_companies()[0], "message": "Что говорит банк о ставке?"})
+    assert r.status_code == 200 and r.json()["generated_by"] == "rules" and "Модель сейчас недоступна" in r.json()["content"]
+    assert r.json()["citations"] and all(x["isBankAnalytics"] for x in r.json()["citations"])
+
+
+def _art(nid, title, hours, template, table, entities=("Банк России",)):
+    t0 = datetime(2026, 10, 23, 10, tzinfo=timezone.utc)
+    from datetime import timedelta
+    return ProcessedArticle(news_id=nid, event_id=nid, title=title, url=None, published_at=t0 + timedelta(hours=hours),
+                            source="interfax", summary=title, importance=4, entities=list(entities),
+                            templates=[TemplateHit(template_id=template, template_version=1, confidence=0.9,
+                                                   table=[TableValue(name=k, value=v) for k, v in table.items()])])
+
+
+def test_stories_merge_same_event_by_template_table_not_by_topic():
+    from alfa_ml import stories
+    rate = {"rate_new": 14, "rate_change_pp": 0, "direction": "hold", "signal": "tighter"}
+    arts = [
+        _art("a", "Банк России сохранил ключевую ставку на уровне 14%", 0, "key_rate", rate),
+        _art("b", "ЦБ сохранил ставку 14% и ужесточил сигнал", 2, "key_rate", {**rate, "signal": "neutral"}),
+        _art("c", "ЦБ сохранил ставку 14%: реакция рынка", 30, "key_rate", rate),             # другой день
+        _art("d", "ЦБ отметил риски инфляции", 1, "key_rate", {**rate, "rate_new": None}),   # уровень не указан
+        _art("e", "Аэропорт Казани приостановил работу", 0, "generic", {"effect": "negative"}, ()),
+        _art("f", "Аэропорт Пскова приостановил работу", 1, "generic", {"effect": "negative"}, ()),
+        _art("g", "Аэропорт Пскова приостановил работу", 1, "generic", {"effect": "negative"}, ()),
+    ]
+    g = stories.group(arts)
+    assert g["a"]["story_id"] == g["b"]["story_id"] == "a" and "rate_new=14.0" in g["b"]["why"]
+    assert "c" not in g and "d" not in g and "e" not in g
+    assert g["g"]["story_id"] == "f" and "почти тот же текст" in g["g"]["why"]
+
+
+def test_feedback_counts_in_quality_report():
+    from fastapi.testclient import TestClient
+
+    from alfa_ml.api import app
+    from alfa_ml.contracts import Card
+    c = TestClient(app)
+    assert c.post("/v1/feedback", json={"cardId": "нет", "userId": "u", "useful": True}).status_code == 404
+    card = Card(card_id="card_fb", event_id="e", company_id=UID, status="high_risk", level="low", score=0.5,
+                what_happened=[], why_important=[], consequences=[], actions=[], bank_view=[], channels=[], factors=[],
+                sources={}, disclaimer="d", trace=[], created_at=datetime.now(timezone.utc))
+    store.save_card(card, None)
+    for u, useful, why in (("u1", True, None), ("u2", False, "уже знал"), ("u2", False, "не про мой бизнес")):
+        assert c.post("/v1/feedback", json={"cardId": "card_fb", "userId": u, "useful": useful, "reason": why}).json()["ok"]
+    fb = c.get("/v1/quality").json()["feedback_30d"]
+    assert fb["votes"] == 2 and fb["useful_share"] == 0.5 and fb["not_useful_reasons"] == {"не про мой бизнес": 1}
+
+
+def test_concentration_needs_payment_coverage():
+    """Платежи через банк по 0,1% выручки ничего не говорят о зависимости от покупателя: признак — «нет данных»."""
+    r = data.raw(data.demo_companies()[0])
+    thin = {**r, "revenue_company": 1e11, "buyers": {"total_rub": 9.5e7, "count": 4, "top1_share": 0.75, "known_share": 0, "sections": {}}}
+    f = features.compute(thin, "U_thin", [])[0]
+    assert f["buyers_coverage"] < 0.01 and f["buyer_concentration"] is None
+    f = features.compute({**thin, "revenue_company": 1e9}, "U_thick", [])[0]
+    assert f["buyer_concentration"] is True
+
+
+
+def test_rules_card_without_llm(monkeypatch):
+    """Модель недоступна: карточка собирается правилами — факты и позиция банка дословно, generated_by=rules."""
+    from alfa_ml import llm
+    from alfa_ml.contracts import CollectedNews
+
+    def no_model(*a, **k):
+        raise llm.LLMError("нет ключа")
+    monkeypatch.setattr(pipeline, "ask", no_model)
+    news = CollectedNews(id="rules-1", source="manual", external_id="rules-1", title="ЦБ повысил ключевую ставку до 16%",
+                         content="Банк России повысил ключевую ставку до 16% годовых. Регулятор указал на рост инфляции.",
+                         published_at=datetime.now(timezone.utc))
+    a = pipeline.process_article(news)
+    assert "key_rate" in [h.template_id for h in a.templates] and a.importance == 3
+    card = pipeline.build_card(a, data.demo_companies()[0])
+    assert card.generated_by == "rules" and card.what_happened and all(c.verified for c in card.what_happened + card.bank_view)
+    assert card.consequences and card.actions and any(t.step == "rules_card" for t in card.trace)
+
+
+def test_regenerate_without_model_returns_summary(monkeypatch):
+    """Кнопка «отчёт за период»: модель недоступна (replay без кэша) — не 500, а сводка из уже построенного."""
+    from fastapi.testclient import TestClient
+
+    from alfa_ml.api import app
+
+    monkeypatch.setattr(config, "LLM_MODE", "replay")
+    r = TestClient(app).post("/api/news/summary/regenerate", json={"companyId": data.demo_companies()[0], "period": "24h"})
+    assert r.status_code == 200 and {"counters", "highlights", "company"} <= set(r.json())

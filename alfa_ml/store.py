@@ -1,0 +1,265 @@
+"""Состояние сервиса в SQLite: события, новости, карточки (с версиями), профили (с версиями),
+контекст компаний из Account-Service, правки пользователя о компании, черновики шаблонов и признаков."""
+import json
+import sqlite3
+import threading
+from datetime import datetime, timedelta, timezone
+
+import yaml
+
+from alfa_ml import config
+from alfa_ml.contracts import Card, ProcessedArticle, Profile
+
+_db = sqlite3.connect(config.STATE_DIR / "ml.sqlite", check_same_thread=False)
+_db.executescript("""
+create table if not exists events (event_id text primary key, news_id text, status text, error text, ts text);
+create table if not exists articles (news_id text primary key, importance int, published_at text, json text);
+create table if not exists cards (card_id text primary key, event_id text, company_id text, score real,
+                                  status text, published_at text, json text);
+create table if not exists profiles (profile_id text, version int, json text, ts text, primary key (profile_id, version));
+create table if not exists card_history (card_id text, version int, json text, ts text, primary key (card_id, version));
+create table if not exists companies (company_id text primary key, external_id text, context_version text, json text, ts text);
+create table if not exists overrides (company_id text, version int, json text, ts text, primary key (company_id, version));
+create table if not exists drafts (draft_id text primary key, kind text, status text, json text, ts text);
+create table if not exists results (result_id text primary key, key text, json text, ts text);
+create index if not exists results_key on results (key);
+create table if not exists responses (request_id text primary key, json text, ts text);
+create table if not exists feedback (card_id text, user_id text, useful int, reason text, ts text, primary key (card_id, user_id));
+""")
+_lock = threading.Lock()
+
+
+def _now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def clock() -> datetime:
+    """От какого момента считать окно ленты («за 24 часа», «за неделю»). В replay — от последней новости снапшота:
+    после дедлайна новых новостей нет, и окно от текущей даты было бы пустым. AS_OF задаёт момент явно."""
+    if config.AS_OF:
+        return datetime.fromisoformat(config.AS_OF)
+    if config.LLM_MODE == "replay":
+        with _lock:
+            row = _db.execute("select max(published_at) from articles").fetchone()
+        if row and row[0]:
+            return datetime.fromisoformat(row[0])
+    return datetime.now(timezone.utc)
+
+
+def seen(event_id: str) -> bool:
+    with _lock:
+        return _db.execute("select 1 from events where event_id=? and status='done'", (event_id,)).fetchone() is not None
+
+
+def mark(event_id: str, news_id: str, status: str, error: str | None = None):
+    with _lock:
+        _db.execute("insert or replace into events values (?,?,?,?,?)", (event_id, news_id, status, error, _now()))
+        _db.commit()
+
+
+def save_article(a: ProcessedArticle):
+    with _lock:
+        _db.execute("insert or replace into articles values (?,?,?,?)",
+                    (a.news_id, a.importance, a.published_at.isoformat() if a.published_at else _now(), a.model_dump_json()))
+        _db.commit()
+
+
+def article(news_id: str) -> ProcessedArticle | None:
+    with _lock:
+        row = _db.execute("select json from articles where news_id=?", (news_id,)).fetchone()
+    return ProcessedArticle.model_validate_json(row[0]) if row else None
+
+
+def articles(since_hours: int = 72, min_importance: int = 3) -> list[ProcessedArticle]:
+    since = (clock() - timedelta(hours=since_hours)).isoformat()
+    with _lock:
+        rows = _db.execute("select json from articles where published_at>=? and importance>=? order by published_at desc",
+                           (since, min_importance)).fetchall()
+    return [ProcessedArticle.model_validate_json(r[0]) for r in rows]
+
+
+def save_card(c: Card, published_at: datetime | None):
+    with _lock:
+        old = _db.execute("select json from cards where card_id=?", (c.card_id,)).fetchone()
+        if old:                                   # прежняя версия уходит в историю, не теряется
+            o = Card.model_validate_json(old[0])
+            _db.execute("insert or replace into card_history values (?,?,?,?)", (o.card_id, o.version, old[0], _now()))
+        _db.execute("insert or replace into cards values (?,?,?,?,?,?,?)",
+                    (c.card_id, c.event_id, c.company_id, c.score, c.status,
+                     (published_at or c.created_at).isoformat(), c.model_dump_json()))
+        _db.commit()
+
+
+def card(card_id: str) -> Card | None:
+    with _lock:
+        row = _db.execute("select json from cards where card_id=?", (card_id,)).fetchone()
+    return Card.model_validate_json(row[0]) if row else None
+
+
+def all_cards() -> list[Card]:
+    with _lock:
+        rows = _db.execute("select json from cards").fetchall()
+    return [Card.model_validate_json(r[0]) for r in rows]
+
+
+def cards(company_id: str, since_hours: int = 72) -> list[Card]:
+    since = (clock() - timedelta(hours=since_hours)).isoformat()
+    with _lock:
+        rows = _db.execute("select json from cards where company_id=? and published_at>=? order by score desc",
+                           (company_id, since)).fetchall()
+    return [Card.model_validate_json(r[0]) for r in rows]
+
+
+# ── профили: пресеты ролей из profiles/*.yaml + правки пользователя версиями ──
+def presets() -> dict[str, Profile]:
+    out = {}
+    for f in sorted(config.PROFILES_DIR.glob("*.yaml")):
+        p = Profile(**yaml.safe_load(f.read_text(encoding="utf-8")))
+        out[p.role] = p
+    return out
+
+
+def preset_for(role: str) -> Profile:
+    """Роль из другого сервиса («финансовый директор») → пресет (CFO). Неизвестная роль — CEO."""
+    ps, key = presets(), (role or "").strip().lower()
+    return next((p for r, p in ps.items() if r.lower() == key or key in [a.lower() for a in p.aliases]), ps["CEO"])
+
+
+def profile(profile_id: str, role: str = "CEO") -> Profile:
+    with _lock:
+        row = _db.execute("select json from profiles where profile_id=? order by version desc limit 1", (profile_id,)).fetchone()
+    if row:
+        return Profile.model_validate_json(row[0])
+    return preset_for(role).model_copy(update={"profile_id": profile_id, "version": 1})
+
+
+def save_profile(p: Profile) -> Profile:
+    with _lock:
+        _db.execute("insert into profiles values (?,?,?,?)", (p.profile_id, p.version, p.model_dump_json(), _now()))
+        _db.commit()
+    return p
+
+
+def profile_history(profile_id: str) -> list[dict]:
+    with _lock:
+        rows = _db.execute("select version, ts, json from profiles where profile_id=? order by version", (profile_id,)).fetchall()
+    return [{"version": v, "ts": ts, "profile": json.loads(j)} for v, ts, j in rows]
+
+
+def card_history(card_id: str) -> list[Card]:
+    with _lock:
+        rows = _db.execute("select json from card_history where card_id=? order by version", (card_id,)).fetchall()
+    return [Card.model_validate_json(r[0]) for r in rows]
+
+
+# ── компании: сырые поля из события Account-Service (последний context) ───────
+def save_company(company_id: str, external_id: str | None, context_version: str | None, raw: dict):
+    with _lock:
+        _db.execute("insert or replace into companies values (?,?,?,?,?)",
+                    (company_id, external_id, context_version, json.dumps(raw, ensure_ascii=False, default=str), _now()))
+        _db.commit()
+
+
+def company_raw(company_id: str) -> dict | None:
+    with _lock:
+        row = _db.execute("select json, context_version from companies where company_id=? or external_id=? order by ts desc limit 1",
+                          (company_id, company_id)).fetchone()
+    return {**json.loads(row[0]), "_context_version": row[1]} if row else None
+
+
+# ── правки пользователя о компании: только добавляются, каждая — новая версия ──
+def add_override(company_id: str, o: dict) -> dict:
+    with _lock:
+        v = (_db.execute("select max(version) from overrides where company_id=?", (company_id,)).fetchone()[0] or 0) + 1
+        o = {**o, "version": v, "ts": _now()}
+        _db.execute("insert into overrides values (?,?,?,?)", (company_id, v, json.dumps(o, ensure_ascii=False), o["ts"]))
+        _db.commit()
+    return o
+
+
+def overrides(company_id: str) -> list[dict]:
+    """Действующие правки: «отменённые» (op=revert) убираются вместе с отменяемой."""
+    with _lock:
+        rows = _db.execute("select json from overrides where company_id=? order by version", (company_id,)).fetchall()
+    out = [json.loads(r[0]) for r in rows]
+    reverted = {o["reverts"] for o in out if o.get("reverts")}
+    return [o for o in out if not o.get("reverts") and o["version"] not in reverted]
+
+
+def override_history(company_id: str) -> list[dict]:
+    with _lock:
+        rows = _db.execute("select json from overrides where company_id=? order by version", (company_id,)).fetchall()
+    return [json.loads(r[0]) for r in rows]
+
+
+# ── черновики шаблонов и признаков: пользователь видит и подтверждает до применения ──
+def save_draft(draft_id: str, kind: str, status: str, d: dict):
+    with _lock:
+        _db.execute("insert or replace into drafts values (?,?,?,?,?)",
+                    (draft_id, kind, status, json.dumps(d, ensure_ascii=False, default=str), _now()))
+        _db.commit()
+
+
+def draft(draft_id: str) -> dict | None:
+    with _lock:
+        row = _db.execute("select json, status, kind from drafts where draft_id=?", (draft_id,)).fetchone()
+    return {**json.loads(row[0]), "status": row[1], "kind": row[2], "draft_id": draft_id} if row else None
+
+
+def pending_draft(profile_id: str) -> dict | None:
+    with _lock:
+        rows = _db.execute("select draft_id from drafts where status='pending' order by ts desc").fetchall()
+    for (i,) in rows:
+        d = draft(i)
+        if d and d.get("profile_id") == profile_id:
+            return d
+    return None
+
+
+# ── результаты подготовки по запросу Account-Service и отправленные ответы ────
+def save_result(result_id: str, key: str, res: dict):
+    with _lock:
+        _db.execute("insert or replace into results values (?,?,?,?)", (result_id, key, json.dumps(res, ensure_ascii=False), _now()))
+        _db.commit()
+
+
+def result(result_id: str) -> dict | None:
+    with _lock:
+        row = _db.execute("select json from results where result_id=?", (result_id,)).fetchone()
+    return json.loads(row[0]) if row else None
+
+
+def result_by_key(key: str) -> dict | None:
+    with _lock:
+        row = _db.execute("select json from results where key=? order by ts desc limit 1", (key,)).fetchone()
+    return json.loads(row[0]) if row else None
+
+
+def save_response(request_id: str, body: dict):
+    """Ответ на request_id фиксируется один раз: повторная доставка запроса получает тот же ответ (тот же event_id)."""
+    with _lock:
+        _db.execute("insert or ignore into responses values (?,?,?)", (request_id, json.dumps(body, ensure_ascii=False), _now()))
+        _db.commit()
+
+
+def response(request_id: str) -> dict | None:
+    with _lock:
+        row = _db.execute("select json from responses where request_id=?", (request_id,)).fetchone()
+    return json.loads(row[0]) if row else None
+
+
+# ── обратная связь по карточкам: «полезно / не полезно» с причиной (мониторинг качества, docs/QUALITY.md) ──
+def save_feedback(card_id: str, user_id: str, useful: bool, reason: str | None):
+    """Одна оценка на пару карточка × пользователь: повторная — заменяет прежнюю."""
+    with _lock:
+        _db.execute("insert or replace into feedback values (?,?,?,?,?)", (card_id, user_id, int(useful), reason, _now()))
+        _db.commit()
+
+
+def feedback_stats(since_hours: int = 24 * 30) -> dict:
+    since = (datetime.now(timezone.utc) - timedelta(hours=since_hours)).isoformat()
+    with _lock:
+        rows = _db.execute("select useful, reason from feedback where ts>=?", (since,)).fetchall()
+    bad = [r for u, r in rows if not u]
+    return {"votes": len(rows), "useful_share": round(sum(u for u, _ in rows) / len(rows), 3) if rows else None,
+            "not_useful_reasons": {r: bad.count(r) for r in sorted(set(bad), key=lambda x: (x is None, x or ""))}}

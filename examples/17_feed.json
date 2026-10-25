@@ -1,0 +1,41 @@
+[
+  {
+    "id": "443b58e6-834f-4f9e-937e-aed5e5292b4a",
+    "type": "news",
+    "title": "В Совбезе РФ указали на ухудшение финансового положения сектора МСП",
+    "source": "interfax",
+    "sourceLogo": null,
+    "imageUrl": null,
+    "url": "https://www.interfax.ru/russia/1124588",
+    "publishedAt": "2026-10-23T13:33:00+00:00",
+    "status": "high_risk",
+    "statusLabel": "Высокий риск",
+    "rank": 6,
+    "rankRaw": 1.123,
+    "matchScore": 0.72,
+    "cardId": "card_443b58e6-834f-4f9e-937e-aed5e5292b4a_73639047-734d-53e7-9753-8f70e9b7df25",
+    "hiddenByProfile": false,
+    "importance": 4,
+    "position": 1
+  },
+  {
+    "id": "8a2d800b-d2ca-43a1-8bc9-72ac36072969",
+    "type": "news",
+    "title": "Банк России ожидаемо сохранил ключевую ставку на уровне 14%",
+    "source": "interfax",
+    "sourceLogo": null,
+    "imageUrl": null,
+    "url": "https://www.interfax.ru/business/1124522",
+    "publishedAt": "2026-10-23T10:32:00+00:00",
+    "status": "not_analyzed",
+    "statusLabel": "Не анализировалась",
+    "rank": null,
+    "rankRaw": 0.0,
+    "matchScore": 0.736,
+    "cardId": null,
+    "hiddenByProfile": false,
+    "importance": 5,
+    "position": 10
+  },
+  "… всего 33 новостей"
+]

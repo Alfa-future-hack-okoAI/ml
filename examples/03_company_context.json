@@ -1,0 +1,145 @@
+{
+  "features": {
+    "company_id": "U_57706",
+    "okved_code": "46.71",
+    "okved_name": "Торговля оптовая твердым, жидким и газообразным топливом и подобными продуктами",
+    "okved_section": "G",
+    "region": "Москва",
+    "city": "г. Москва",
+    "revenue": 105596467908.0,
+    "group_id": "group_134402_sb",
+    "group_revenue": 302726046209.0,
+    "group_size": 369,
+    "is_large": true,
+    "client_type": "CLIENT",
+    "workers": "16-100",
+    "age": "8-15",
+    "stage": "Оптимизация",
+    "ownership": "ЧАСТНАЯ СОБСТВЕННОСТЬ",
+    "fts_countries": [
+      "КИРГИЗИЯ",
+      "КАЗАХСТАН"
+    ],
+    "buyers": {
+      "total_rub": 94967000.0,
+      "count": 4,
+      "top1_share": 0.746,
+      "known_share": 0.006,
+      "sections": {
+        "M": 0.006
+      }
+    },
+    "suppliers": {
+      "total_rub": 644687000.0,
+      "count": 3,
+      "top1_share": 0.671,
+      "known_share": 0.11,
+      "sections": {
+        "G": 0.11
+      }
+    },
+    "has_rko": true,
+    "has_guarantee": true,
+    "has_credit": false,
+    "has_leasing": true,
+    "has_deposit": true,
+    "has_payroll": false,
+    "has_factoring": false,
+    "has_foreign_trade": true,
+    "buyer_concentration": true,
+    "supplier_concentration": true
+  },
+  "sources": {
+    "company:U_57706:okved": {
+      "id": "company:U_57706:okved",
+      "kind": "company",
+      "doc": "Профиль компании U_57706",
+      "text": "Основной ОКВЭД 46.71 — Торговля оптовая твердым, жидким и газообразным топливом и подобными продуктами (раздел G: торговля).",
+      "page": null,
+      "line_start": null,
+      "line_end": null,
+      "char_start": null,
+      "char_end": null,
+      "url": null,
+      "published_at": null
+    },
+    "company:U_57706:region": {
+      "id": "company:U_57706:region",
+      "kind": "company",
+      "doc": "Профиль компании U_57706",
+      "text": "Регион регистрации: Москва, г. Москва.",
+      "page": null,
+      "line_start": null,
+      "line_end": null,
+      "char_start": null,
+      "char_end": null,
+      "url": null,
+      "published_at": null
+    },
+    "company:U_57706:revenue": {
+      "id": "company:U_57706:revenue",
+      "kind": "company",
+      "doc": "Профиль компании U_57706",
+      "text": "Выручка компании за 2025 год: 105.6 млрд ₽; выручка группы group_134402_sb (369 юрлиц): 302.7 млрд ₽.",
+      "page": null,
+      "line_start": null,
+      "line_end": null,
+      "char_start": null,
+      "char_end": null,
+      "url": null,
+      "published_at": null
+    },
+    "company:U_57706:products": {
+      "id": "company:U_57706:products",
+      "kind": "company",
+      "doc": "Профиль компании U_57706",
+      "text": "Продукты банка: has_rko, has_guarantee, has_leasing, has_deposit, has_foreign_trade.",
+      "page": null,
+      "line_start": null,
+      "line_end": null,
+      "char_start": null,
+      "char_end": null,
+      "url": null,
+      "published_at": null
+    },
+    "company:U_57706:fts": {
+      "id": "company:U_57706:fts",
+      "kind": "company",
+      "doc": "Профиль компании U_57706",
+      "text": "Внешнеэкономическая деятельность: КИРГИЗИЯ, КАЗАХСТАН.",
+      "page": null,
+      "line_start": null,
+      "line_end": null,
+      "char_start": null,
+      "char_end": null,
+      "url": null,
+      "published_at": null
+    },
+    "company:U_57706:buyers": {
+      "id": "company:U_57706:buyers",
+      "kind": "company",
+      "doc": "Профиль компании U_57706",
+      "text": "Поступления от контрагентов с 1 января: 95 млн ₽ от 4 плательщиков; доля крупнейшего — 0.746; отрасль известна для доли 0.006 суммы; разделы ОКВЭД плательщиков: {'M': 0.006}.",
+      "page": null,
+      "line_start": null,
+      "line_end": null,
+      "char_start": null,
+      "char_end": null,
+      "url": null,
+      "published_at": null
+    },
+    "company:U_57706:suppliers": {
+      "id": "company:U_57706:suppliers",
+      "kind": "company",
+      "doc": "Профиль компании U_57706",
+      "text": "Платежи контрагентам с 1 января: 645 млн ₽ 3 получателям; доля крупнейшего — 0.671; отрасль известна для доли 0.11 суммы; разделы ОКВЭД получателей: {'G': 0.11}.",
+      "page": null,
+      "line_start": null,
+      "line_end": null,
+      "char_start": null,
+      "char_end": null,
+      "url": null,
+      "published_at": null
+    }
+  }
+}

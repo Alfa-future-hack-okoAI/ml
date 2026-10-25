@@ -1,0 +1,76 @@
+name: CI and release
+
+on:
+  pull_request:
+    branches: [main, dev]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ml-service-${{ github.ref }}
+  queue: max
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Tests and Docker build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      LLM_API_KEY: ''
+      RABBITMQ_ENABLED: '0'
+      ACCOUNT_RABBITMQ_ENABLED: '0'
+      DATA_DIR: ${{ runner.temp }}/ml-test-data
+      COMPANY_NAMES_CSV: ${{ runner.temp }}/ml-test-data/companies_names.csv
+      UV_PYTHON: '3.12'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install locked dependencies and prepare isolated CSV fixtures
+        run: |
+          python -m pip install uv==0.8.15
+          uv sync --frozen
+          python ci/prepare_test_data.py "$DATA_DIR"
+          bash -n ci/publish.sh
+      - name: Run existing ML tests without LLM calls
+        run: uv run --no-sync pytest -q
+      - name: Build and check the production image
+        run: |
+          docker build --tag ml-service:ci .
+          python ci/smoke_image.py ml-service:ci
+
+  publish:
+    environment: release
+    needs: check
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Create a short-lived token for Deployment
+        id: deployment-token
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          app-id: ${{ vars.DEPLOYMENT_APP_ID }}
+          private-key: ${{ secrets.DEPLOYMENT_APP_PRIVATE_KEY }}
+          owner: Alfa-future-hack-okoAI
+          repositories: Deployment
+          permission-contents: write
+      - name: Publish immutable image and update Deployment
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DEPLOYMENT_TOKEN: ${{ steps.deployment-token.outputs.token }}
+        run: bash ci/publish.sh

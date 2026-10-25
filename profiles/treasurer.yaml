@@ -1,0 +1,23 @@
+profile_id: preset:TREASURER
+version: 1
+role: TREASURER
+title: Руководитель казначейства
+aliases: [руководитель казначейства, казначей]
+channel_weights:
+  key_rate: 1.6
+  fx_trade: 1.5
+  demand: 0.7
+focus_topics:
+- курс
+- ставка
+- депозит
+muted_templates: []
+pinned_events: []
+hidden_events: []
+block_order:
+- what_happened
+- bank_view
+- consequences
+- actions
+- why_important
+min_level: low

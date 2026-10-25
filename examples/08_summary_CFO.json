@@ -1,0 +1,23 @@
+{
+  "calculatedAt": "2026-10-21T16:11:32.574947+00:00",
+  "profile": {
+    "id": "example:CFO",
+    "version": 1,
+    "role": "CFO"
+  },
+  "company": {
+    "id": "U_57706",
+    "okved": "46.71 Торговля оптовая твердым, жидким и газообразным топливом и подобными продуктами",
+    "tags": [
+      "торговля",
+      "Москва",
+      "ВЭД: КИРГИЗИЯ, КАЗАХСТАН"
+    ]
+  },
+  "counters": {
+    "highRisks": 0,
+    "opportunities": 0,
+    "totalEvents": 17
+  },
+  "highlights": "… список элементов как в 07_highlight_CFO.json"
+}

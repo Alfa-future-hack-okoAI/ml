@@ -1,0 +1,24 @@
+profile_id: preset:CHIEF_ACCOUNTANT
+version: 1
+role: CHIEF_ACCOUNTANT
+title: Главный бухгалтер
+aliases: [главный бухгалтер]
+channel_weights:
+  regulation: 1.8
+  key_rate: 0.8
+  demand: 0.6
+  commodities: 0.6
+focus_topics:
+- налог
+- НДС
+- отчётность
+muted_templates: []
+pinned_events: []
+hidden_events: []
+block_order:
+- what_happened
+- actions
+- why_important
+- consequences
+- bank_view
+min_level: low

@@ -1,0 +1,54 @@
+{
+  "event_id": "cdb636ca-b307-493f-9475-11186c7cb0ef",
+  "event_type": "company.ai-preparation.requested",
+  "version": 1,
+  "occurred_at": "2026-10-21T19:04:26.560247Z",
+  "request_id": "cdb636ca-b307-493f-9475-11186c7cb0ef",
+  "company_id": "6d316e96-f31f-57b6-a029-fe1c730ac2ec",
+  "requested_by": "85fa0263-d12d-57fa-a431-b3eb278f7fe3",
+  "role": "финансовый директор",
+  "context_version": "sha256:634a49bda8b175edc8f5a6b2bbc06df87e6096736cd32f80c5b03dc60d543f37",
+  "selection": {"lookback_hours": 168, "max_news": 5},
+  "context": {
+    "company": {
+      "id": "6d316e96-f31f-57b6-a029-fe1c730ac2ec",
+      "external_id": "U_218989",
+      "name": "СтройСнаб «Белодама»",
+      "profile_status": "available",
+      "profile": {
+        "org_type": "КОММ_ОРГ", "okfs_name": "ЧАСТНАЯ СОБСТВЕННОСТЬ", "company_age_years_gradation": "8-15",
+        "eco_mark_label": "Оптимизация", "mainokved_code": "46.73.6",
+        "mainokved_name": "Торговля оптовая прочими строительными материалами и изделиями",
+        "negativemark": false, "amount_workers_fns_gradation": "Менее 15", "amount_workers_spark_gradation": null,
+        "cl_type": "CLOSE_CLIENT", "cl_product_rko_mark": false, "cl_product_gar_mark": false,
+        "cl_product_loa_mark": false, "cl_product_lea_mark": false, "cl_product_dep_mark": false,
+        "cl_product_zpp_mark": false, "fts_flag": false, "fts_country_name": null, "factoring_mark": false,
+        "revenue_company": "7013488.00", "group_id": "group_23497_sb", "city": "г. Калининград",
+        "region": "Калининградская область",
+        "global_sector": "Оптовая и розничная торговля; ремонт автотранспортных средств"
+      },
+      "business_profile": {"sales_model": null, "primary_sales_channel": null, "tax_regime": null,
+                           "key_vulnerability": null, "seasonality": null, "ceo_goal": null},
+      "conflicting_fields": [], "profile_variants": [], "updated_at": "2026-10-21T12:06:26.326151Z"
+    },
+    "payments": {
+      "company_id": "6d316e96-f31f-57b6-a029-fe1c730ac2ec", "incoming_amount": "0", "incoming_count": 0,
+      "outgoing_amount": "45006000.00", "outgoing_count": 7, "self_amount": "3000.00", "self_count": 6,
+      "source_rows": 2, "currency": null, "period_start": null, "period_end": null
+    },
+    "top_counterparties": [
+      {"company_id": "22e37ba8-349a-50c4-ad34-f8361e53b887", "external_id": "U_248287", "name": "БизнесПартнёр «Гавовеми»",
+       "profile_status": "missing", "mainokved_code": null, "mainokved_name": null, "city": null, "region": null,
+       "incoming_amount": "0", "incoming_count": 0, "outgoing_amount": "45006000.00", "outgoing_count": 7}
+    ],
+    "counterparties_total": 1,
+    "data_warnings": [
+      "Период и валюта платежей в исходных данных не заданы",
+      "Роль пользователя сгенерирована для демонстрации; исходные данные не содержат должностей",
+      "Название компании синтетическое и не является подтверждённым реквизитом организации",
+      "Названия контрагентов синтетические и не являются подтверждёнными реквизитами организаций"
+    ],
+    "sources": ["df_Uid_data_hack.csv", "df_Fid_Uid_link_hack.csv", "df_Uid_payment_hack.csv",
+                "user_company_roles.csv", "companies_names.csv"]
+  }
+}
