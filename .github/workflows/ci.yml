@@ -24,8 +24,6 @@ jobs:
       LLM_API_KEY: ''
       RABBITMQ_ENABLED: '0'
       ACCOUNT_RABBITMQ_ENABLED: '0'
-      DATA_DIR: ${{ runner.temp }}/ml-test-data
-      COMPANY_NAMES_CSV: ${{ runner.temp }}/ml-test-data/companies_names.csv
       UV_PYTHON: '3.12'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -38,7 +36,9 @@ jobs:
         run: |
           python -m pip install uv==0.8.15
           uv sync --frozen
-          python ci/prepare_test_data.py "$DATA_DIR"
+          python ci/prepare_test_data.py "$RUNNER_TEMP/ml-test-data"
+          echo "DATA_DIR=$RUNNER_TEMP/ml-test-data" >> "$GITHUB_ENV"
+          echo "COMPANY_NAMES_CSV=$RUNNER_TEMP/ml-test-data/companies_names.csv" >> "$GITHUB_ENV"
           bash -n ci/publish.sh
       - name: Run existing ML tests without LLM calls
         run: uv run --no-sync pytest -q
