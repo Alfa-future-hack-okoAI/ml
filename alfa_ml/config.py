@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 load_dotenv(ROOT / ".env")
 
 LLM_API_KEY = os.environ.get("LLM_API_KEY", "")
-LLM_BASE_URL = os.environ.get("LLM_BASE_URL", "https://changellenge.up.railway.app/v1")
+LLM_BASE_URL = os.environ.get("LLM_BASE_URL", "https://api.alfahack-gateway26.ru/v1")   # шлюз организаторов; railway с сервера Cloud.ru недоступен
 
 # Модель на роль шага: дешёвая — на разбор, сильная — на карточку, другая семья — на проверку,
 # чтобы проверяющий не совпадал с автором.
