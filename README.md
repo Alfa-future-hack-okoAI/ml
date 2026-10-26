@@ -15,9 +15,14 @@ docker compose up -d --build                         # без .env — replay; �
 curl "localhost:8090/api/news/feed?companyId=U_26030&period=7d"
 ```
 
-## Весь продукт: приложение, вход, лента, чат
+## Весь продукт: где работает ML
 
-ML-сервис — одна из частей «Альфа Око». Всё вместе — сбор новостей, Account-Service с входом через Keycloak, ML и фронтенд — поднимает `up.sh` из [Deployment](https://github.com/Alfa-future-hack-okoAI/Deployment) (до слияния PR — из [product](https://github.com/Alfa-future-hack-okoAI/product)). Приложение — <http://localhost:8080>. Вход — телефон и пароль из `Account-Service/fixtures/generated/users_credentials.csv`. В снимке есть карточки для компаний пользователей `F_15022`, `F_25423`, `F_82640`, `F_46878`, `F_34348`.
+ML-сервис — одна из частей «ОкоAI». Он работает в двух сборках.
+
+- **Серверный стенд** на Cloud.ru, [Deployment](https://github.com/Alfa-future-hack-okoAI/Deployment). Образ ML собирает CI этого репозитория после слияния в `main` и выкладывает сам ([ci/DEPLOYMENT.md](ci/DEPLOYMENT.md)). Здесь ML получает события Account и новости через RabbitMQ. Готовые карточки забирает Business-Impact-Service и отдаёт интерфейсу. Swagger ML: <https://api.alfa-future-hack-okoai.ru/api/ml-service/docs>.
+- **Демосборка** [product](https://github.com/Alfa-future-hack-okoAI/product): фронтенд читает ML напрямую через nginx (`/api/news/*`, `/api/ai/chat`). Вход — телефон и пароль демо-пользователя Account-Service. В снимке есть карточки для компаний пользователей `F_15022`, `F_25423`, `F_82640`, `F_46878`, `F_34348`.
+
+Контракты обеих сборок — в [docs/INTEGRATION.md](docs/INTEGRATION.md), общая документация проекта — в [Docs](https://github.com/Alfa-future-hack-okoAI/Docs).
 
 ## Сценарий проверки ML-сервиса (10 минут, без ключа)
 
