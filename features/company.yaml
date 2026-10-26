@@ -244,7 +244,7 @@
   type: text
   expr: r.primary_sales_channel
   from: [primary_sales_channel]
-  labels: {marketplace: маркетплейс}
+  labels: {direct_sales: прямые продажи, online_sales: онлайн-продажи, marketplace: маркетплейс, partner_sales: партнёрские продажи, social_networks_and_messengers: соцсети и мессенджеры}
 
 - name: key_vulnerability
   title: Главная уязвимость бизнеса
