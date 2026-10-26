@@ -1,0 +1,87 @@
+"""Карточка глазами роли: «что это значит для вас» и действия, которые выполняет именно эта роль.
+
+Карточка строится одна на пару событие × компания: факты, позиция банка и выводы проверены (pipeline.build_card).
+Пересобирать её под каждую из шести ролей — в шесть раз дороже, и проверки пришлось бы повторять. Поэтому для
+роли пишется короткая надстройка: 1–2 утверждения и 1–2 действия, только из утверждений и источников этой
+карточки. Код отбрасывает утверждение со ссылкой на чужой источник или с числом, которого в карточке нет.
+Результат хранится по (card_id, версия карточки, роль): новая версия карточки — новая надстройка.
+"""
+import logging
+import re
+import threading
+from datetime import datetime, timezone
+
+from alfa_ml import config, llm, store
+from alfa_ml import pipeline as pl
+from alfa_ml.contracts import Card, Claim, Profile
+
+log = logging.getLogger("alfa_ml")
+BLOCKS = ("what_happened", "why_important", "consequences", "actions", "bank_view", "hypotheses")
+_NUM = re.compile(r"\d+(?:[.,]\d+)?")
+_busy: set[tuple] = set()
+_busy_lock = threading.Lock()
+
+
+def _numbers(text: str) -> set[str]:
+    return {n.replace(",", ".") for n in _NUM.findall(text)}
+
+
+def _allowed_numbers(card: Card) -> set[str]:
+    text = " ".join(x.text for b in BLOCKS for x in getattr(card, b)) + " " + " ".join(s.text for s in card.sources.values())
+    return _numbers(text)
+
+
+def _clean(items: list, card: Card, allowed: set[str]) -> list[Claim]:
+    out = []
+    for it in items or []:
+        try:
+            c = Claim(text=str(it["text"]).strip(), kind="ai", source_ids=[i for i in it.get("source_ids", []) if i in card.sources])
+        except (KeyError, TypeError, ValueError):
+            continue
+        # число, которого нет ни в карточке, ни в её источниках, — выдумано: такое утверждение не показываем
+        if c.text and c.source_ids and _numbers(c.text) <= allowed:
+            out.append(c)
+    return out[:2]
+
+
+def build(card: Card, p: Profile) -> dict | None:
+    """Вызов модели: надстройка роли над карточкой. None — модель недоступна или ничего не прошло проверку."""
+    claims = [(b, x) for b in BLOCKS for x in getattr(card, b)]
+    try:
+        today = (datetime.fromisoformat(config.AS_OF) if config.AS_OF else datetime.now(timezone.utc)).strftime("%d.%m.%Y")
+        out, meta = pl.ask("role_view", today=today, role=p.title, focus=", ".join(p.focus_topics) or "—", claims=claims,
+                           sources=list(card.sources.values()))
+    except llm.LLMError as e:
+        log.info("надстройка роли %s для %s не построена: %s", p.role, card.card_id, str(e)[:120])
+        return None
+    allowed = _allowed_numbers(card)
+    view = {"role": p.role, "title": p.title, "forYou": [c.model_dump() for c in _clean(out.get("for_you"), card, allowed)],
+            "actions": [c.model_dump() for c in _clean(out.get("actions"), card, allowed)], "model": meta.get("model")}
+    if not view["forYou"]:
+        return None
+    store.save_role_view(card.card_id, card.version, p.role, view)
+    return view
+
+
+def get(card: Card, p: Profile) -> dict | None:
+    return store.role_view(card.card_id, card.version, p.role)
+
+
+def prepare_async(cards: list[Card], p: Profile):
+    """Построить недостающие надстройки в фоне: GET-сводка не ждёт модель, следующая загрузка их покажет."""
+    if config.LLM_MODE == "replay":
+        return
+    todo = [c for c in cards if get(c, p) is None and (c.card_id, c.version, p.role) not in _busy]
+    if not todo:
+        return
+    with _busy_lock:
+        _busy.update((c.card_id, c.version, p.role) for c in todo)
+
+    def run():
+        for c in todo:
+            try:
+                build(c, p)
+            finally:
+                with _busy_lock:
+                    _busy.discard((c.card_id, c.version, p.role))
+    threading.Thread(target=run, daemon=True).start()
