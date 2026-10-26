@@ -360,3 +360,17 @@ def test_chat_retry_waits_for_running_answer(monkeypatch):
     r = c.post("/api/ai/chat", json=body)
     first.join()
     assert r.status_code == 200 and r.json()["content"] == "ответ" and calls == ["вопрос для повтора"]
+
+
+def test_chat_finds_card_of_prepared_news():
+    """Вопрос по новости из ленты BI: id новости с дефисами, карточка подготовки — под UUID компании и id без дефисов."""
+    from alfa_ml import api
+
+    nid = uuid.uuid4()
+    card = pipeline.Card(card_id=f"card_{nid.hex}_{UID}", event_id=nid.hex, company_id=UID, status="high_risk", level="medium",
+                         score=0.6, what_happened=[], why_important=[], consequences=[], actions=[], bank_view=[], channels=[],
+                         factors=[], sources={}, company_features=[], disclaimer="", trace=[], created_at=datetime.now(timezone.utc))
+    store.save_card(card, datetime.now(timezone.utc))
+    m = api.ChatIn(companyId=UID, message="что это значит", contextFeedItemId=str(nid))
+    assert api._context_card(m, EXT) == card.card_id
+    assert api._context_card(api.ChatIn(companyId=UID, message="x", contextFeedItemId="нет такой"), EXT) is None

@@ -198,12 +198,28 @@ _chat_pool = ThreadPoolExecutor(max_workers=4)
 CHAT_KEEP = 600
 
 
+def _context_card(m: ChatIn, cid: str) -> str | None:
+    """Карточка новости, о которой спрашивают. Подготовка Account хранит карточки под UUID компании, снимок — под U_*;
+    BI отдаёт id новости как UUID с дефисами, а ML мог сохранить его без дефисов — пробуем все варианты."""
+    if m.contextCardId:
+        return m.contextCardId if store.card(m.contextCardId) else None
+    if not m.contextFeedItemId:
+        return None
+    news = [m.contextFeedItemId]
+    try:
+        u = uuid.UUID(m.contextFeedItemId)
+        news += [str(u), u.hex]
+    except ValueError:
+        pass
+    return next((c for n in dict.fromkeys(news) for co in dict.fromkeys((m.companyId, cid))
+                 if store.card(c := f"card_{n}_{co}")), None)
+
+
 @app.post("/v1/chat", summary="Чат: вопрос с цитатами, изменение профиля, данных компании, карточки, шаблонов (форма POST /api/ai/chat)")
 def chat(m: ChatIn):
-    m = m.model_copy(update={"companyId": _cid(m.companyId)})
-    card_id = m.contextCardId or (f"card_{m.contextFeedItemId}_{m.companyId}" if m.contextFeedItemId else None)
-    if card_id and not store.card(card_id):
-        card_id = None
+    cid = _cid(m.companyId)
+    card_id = _context_card(m, cid)
+    m = m.model_copy(update={"companyId": cid})
     key = (m.profileId, m.role, m.companyId, m.userId, m.message, card_id)
     now = time.monotonic()
     with _chat_lock:
