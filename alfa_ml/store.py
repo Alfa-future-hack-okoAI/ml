@@ -24,6 +24,8 @@ create table if not exists drafts (draft_id text primary key, kind text, status 
 create table if not exists results (result_id text primary key, key text, json text, ts text);
 create index if not exists results_key on results (key);
 create table if not exists responses (request_id text primary key, json text, ts text);
+create table if not exists role_views (card_id text, version int, role text, json text, ts text,
+                                        primary key (card_id, version, role));
 create table if not exists feedback (card_id text, user_id text, useful int, reason text, ts text, primary key (card_id, user_id));
 """)
 _lock = threading.Lock()
@@ -34,13 +36,14 @@ def _now():
 
 
 def clock() -> datetime:
-    """От какого момента считать окно ленты («за 24 часа», «за неделю»). В replay — от последней новости снапшота:
-    после дедлайна новых новостей нет, и окно от текущей даты было бы пустым. AS_OF задаёт момент явно."""
+    """От какого момента считать окно ленты («за 24 часа», «за неделю»). В replay — от самой свежей новости, по которой
+    есть карточка: после дедлайна карточки моделью не строятся, а News-Collector продолжает приносить новости —
+    окно от последней новости или от текущей даты ушло бы туда, где карточек нет. AS_OF задаёт момент явно."""
     if config.AS_OF:
         return datetime.fromisoformat(config.AS_OF)
     if config.LLM_MODE == "replay":
         with _lock:
-            row = _db.execute("select max(published_at) from articles").fetchone()
+            row = _db.execute("select max(published_at) from cards").fetchone()
         if row and row[0]:
             return datetime.fromisoformat(row[0])
     return datetime.now(timezone.utc)
@@ -103,11 +106,19 @@ def all_cards() -> list[Card]:
 
 
 def cards(company_id: str, since_hours: int = 72) -> list[Card]:
+    """Карточки компании за окно. По UUID Account — только его карточки (их забирает BI, сверяя company_id).
+    По U_* — ещё и карточки подготовки под UUID этой компании; на одно событие — одна карточка, свежая."""
     since = (clock() - timedelta(hours=since_hours)).isoformat()
     with _lock:
-        rows = _db.execute("select json from cards where company_id=? and published_at>=? order by score desc",
-                           (company_id, since)).fetchall()
-    return [Card.model_validate_json(r[0]) for r in rows]
+        ids = [company_id] + [r[0] for r in _db.execute(
+            "select distinct company_id from companies where external_id=? and company_id<>?", (company_id, company_id))]
+        rows = _db.execute(f"select json from cards where company_id in ({','.join('?' * len(ids))}) and published_at>=? "
+                           "order by score desc", (*ids, since)).fetchall()
+    out = {}
+    for c in (Card.model_validate_json(r[0]) for r in rows):
+        if c.event_id not in out or c.created_at > out[c.event_id].created_at:
+            out[c.event_id] = c
+    return sorted(out.values(), key=lambda c: -c.score)
 
 
 # ── профили: пресеты ролей из profiles/*.yaml + правки пользователя версиями ──
@@ -245,6 +256,21 @@ def save_response(request_id: str, body: dict):
 def response(request_id: str) -> dict | None:
     with _lock:
         row = _db.execute("select json from responses where request_id=?", (request_id,)).fetchone()
+    return json.loads(row[0]) if row else None
+
+
+# ── карточка глазами роли (alfa_ml/roles.py) ──
+def save_role_view(card_id: str, version: int, role: str, view: dict):
+    with _lock:
+        _db.execute("insert or replace into role_views values (?,?,?,?,?)",
+                    (card_id, version, role, json.dumps(view, ensure_ascii=False), _now()))
+        _db.commit()
+
+
+def role_view(card_id: str, version: int, role: str) -> dict | None:
+    with _lock:
+        row = _db.execute("select json from role_views where card_id=? and version=? and role=?",
+                          (card_id, version, role)).fetchone()
     return json.loads(row[0]) if row else None
 
 

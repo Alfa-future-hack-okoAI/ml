@@ -12,6 +12,7 @@ from alfa_ml.contracts import AiPreparationRequested, ProcessedArticle, TableVal
 
 EVENT = json.loads((config.ROOT / "examples" / "10_ai_preparation_requested.json").read_text(encoding="utf-8"))
 UID = EVENT["company_id"]
+EXT = EVENT["context"]["company"]["external_id"]   # U_*: под ним лежит снимок карточек и спрашивает сборка product
 
 
 def test_csv_features_have_formula_and_source():
@@ -107,7 +108,8 @@ def test_prepare_answers_by_account_contract(monkeypatch):
     body, res = service.prepare(AiPreparationRequested(**EVENT))
     jsonschema.validate(body, FINISHED_SCHEMA)
     assert body["event_type"] == "company.ai-preparation.completed" and body["request_id"] == EVENT["request_id"]
-    assert res["card_ids"] == [f"card_n-prep_{UID}"]
+    assert body["company_id"] == UID                                 # Account получает свой UUID
+    assert res["card_ids"] == [f"card_n-prep_{UID}"] and res["company_id"] == UID   # BI сверяет company_id с UUID
     shown = service.render_result(res, EVENT["requested_by"])
     assert shown["profile"]["preset"] == "CFO" and 1 <= shown["highlights"][0]["rank"] <= 10
     used = shown["highlights"][0]["dataUsed"]
@@ -122,6 +124,9 @@ def test_prepare_answers_by_account_contract(monkeypatch):
     body3, _ = service.prepare(AiPreparationRequested(**ev3))          # пользователь уточнил данные — новый результат
     assert body3["result"]["result_id"] != body["result"]["result_id"] and len(built) == 2
     assert "пик весной и летом" in data.context(UID)[1][f"user:{UID}:seasonality"].text   # код → подпись
+    # BI: по UUID — только карточки UUID; product: по U_* — и карточка подготовки этого UUID
+    assert {c.company_id for c in store.cards(UID, 24 * 30)} == {UID}
+    assert f"card_n-prep_{UID}" in {c.card_id for c in store.cards(EXT, 24 * 30)}
 
 
 def test_ml_context_and_excluded_company():
@@ -256,3 +261,102 @@ def test_regenerate_without_model_returns_summary(monkeypatch):
     monkeypatch.setattr(config, "LLM_MODE", "replay")
     r = TestClient(app).post("/api/news/summary/regenerate", json={"companyId": data.demo_companies()[0], "period": "24h"})
     assert r.status_code == 200 and {"counters", "highlights", "company"} <= set(r.json())
+
+
+def test_feed_actions_hide_and_pin():
+    """Меню новости: «скрыть» убирает её из ленты пользователя, «вернуть» — возвращает; у другого пользователя без изменений."""
+    from fastapi.testclient import TestClient
+
+    from alfa_ml.api import app
+
+    c = TestClient(app)
+    uid = data.demo_companies()[0]
+    store.save_article(_art("n-hide", "Банк России сохранил ключевую ставку", 0, "key_rate", {"rate_new": 14.0}))
+    ids = lambda user: [x["id"] for x in c.get("/api/news/feed", params={"companyId": uid, "userId": user, "period": "30d",
+                                                                          "scope": "all", "collapse": False}).json()]
+    assert "n-hide" in ids("u1")
+    r = c.post("/api/news/feed/actions", json={"companyId": uid, "userId": "u1", "eventId": "n-hide", "action": "hide"})
+    assert r.status_code == 200 and r.json()["applied"]
+    assert "n-hide" not in ids("u1") and "n-hide" in ids("u2")
+    c.post("/api/news/feed/actions", json={"companyId": uid, "userId": "u1", "eventId": "n-hide", "action": "unhide"})
+    assert "n-hide" in ids("u1")
+
+
+def test_rebuild_without_model_keeps_model_card(monkeypatch):
+    """После дедлайна пересборка (вход, «отчёт за период», смена контекста) не заменяет карточку модели карточкой
+    правил; с новым уточнением пользователя — заменяет, потому что прежняя карточка ему уже не отвечает."""
+    from alfa_ml import llm
+    from alfa_ml.contracts import CollectedNews
+
+    def no_model(*a, **k):
+        raise llm.LLMError("нет ключа")
+    monkeypatch.setattr(pipeline, "ask", no_model)
+    news = CollectedNews(id="keep-1", source="manual", external_id="keep-1", title="ЦБ повысил ключевую ставку до 16%",
+                         content="Банк России повысил ключевую ставку до 16% годовых. Регулятор указал на рост инфляции.",
+                         published_at=datetime.now(timezone.utc))
+    a = pipeline.process_article(news)
+    uid = data.demo_companies()[0]
+    llm_card = pipeline.build_card(a, uid).model_copy(update={"generated_by": "llm", "version": 4})
+    assert pipeline.build_card(a, uid, prev=llm_card) is llm_card
+    again = pipeline.build_card(a, uid, instruction="подробнее про кредит", prev=llm_card)
+    assert again.generated_by == "rules" and again.version == 5
+
+
+def test_replay_window_ends_at_latest_card(monkeypatch):
+    """В replay окно ленты считается от самой свежей новости с карточкой, а не от последней собранной новости."""
+    monkeypatch.setattr(config, "LLM_MODE", "replay")
+    monkeypatch.setattr(config, "AS_OF", "")
+    with store._lock:
+        latest_card = store._db.execute("select max(published_at) from cards").fetchone()[0]
+    store.save_article(_art("fresh-no-card", "Новость без карточки", 24 * 30, "key_rate", {"rate_new": 14.0}))
+    if latest_card:
+        assert store.clock() == datetime.fromisoformat(latest_card)
+
+
+def test_role_view_drops_invented_numbers_and_foreign_sources(monkeypatch):
+    """Надстройка роли: утверждение с числом, которого нет в карточке, или без источника карточки — не показывается."""
+    from alfa_ml import roles
+    from alfa_ml.contracts import Card, Claim, Sentence
+
+    src = Sentence(id="news:x:s1", kind="news", doc="interfax", text="Банк России сохранил ставку 14%.")
+    card = Card(card_id="card_rv", event_id="e", company_id=UID, status="high_risk", level="low", score=0.5,
+                what_happened=[Claim(text="ЦБ сохранил ставку 14%", kind="fact", source_ids=["news:x:s1"])],
+                why_important=[], consequences=[], actions=[], bank_view=[], channels=[], factors=[],
+                sources={src.id: src}, company_features=[], disclaimer="", trace=[], created_at=datetime.now(timezone.utc))
+    p = store.profile("u:rv", "TREASURER")
+    monkeypatch.setattr(pipeline, "ask", lambda *a, **k: ({
+        "for_you": [{"text": "Ставка 14% держит стоимость вашего долга", "source_ids": ["news:x:s1"]},
+                    {"text": "Ставка вырастет до 16%", "source_ids": ["news:x:s1"]},
+                    {"text": "Курс рубля важен", "source_ids": ["alfa:чужой"]}],
+        "actions": [{"text": "Проверьте график платежей", "source_ids": ["news:x:s1"]}]}, {"model": "m"}))
+    v = roles.build(card, p)
+    assert [x["text"] for x in v["forYou"]] == ["Ставка 14% держит стоимость вашего долга"] and len(v["actions"]) == 1
+    assert roles.get(card, p) == v and roles.get(card.model_copy(update={"version": 2}), p) is None
+
+
+def test_chat_retry_waits_for_running_answer(monkeypatch):
+    """Туннель рвёт соединение раньше, чем готов ответ, и фронтенд повторяет запрос: повтор ждёт идущий расчёт,
+    а не запускает второй."""
+    import threading
+    import time
+
+    from fastapi.testclient import TestClient
+
+    from alfa_ml import api
+
+    calls = []
+
+    def slow_chat(company_id, p, message, card_id=None):
+        calls.append(message)
+        time.sleep(0.5)
+        return {"content": "ответ", "trace": []}
+
+    monkeypatch.setattr(api.service, "chat", slow_chat)
+    monkeypatch.setattr(api, "_chat_runs", {})
+    c, body = TestClient(api.app), {"companyId": data.demo_companies()[0], "message": "вопрос для повтора"}
+    first = threading.Thread(target=lambda: c.post("/api/ai/chat", json=body))
+    first.start()
+    time.sleep(0.1)
+    r = c.post("/api/ai/chat", json=body)
+    first.join()
+    assert r.status_code == 200 and r.json()["content"] == "ответ" and calls == ["вопрос для повтора"]

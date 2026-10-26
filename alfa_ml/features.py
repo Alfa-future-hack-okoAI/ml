@@ -46,7 +46,9 @@ class Feature(BaseModel):
 def rub(x) -> str:
     if not isinstance(x, (int, float)) or isinstance(x, bool):
         return "нет данных"
-    return f"{x / 1e9:.1f} млрд ₽" if x >= 1e9 else f"{x / 1e6:.0f} млн ₽" if x >= 1e6 else f"{x:,.0f} ₽".replace(",", " ")
+    # десятичная запятая: «60,4 млрд ₽»; модель переписывала «60.4» в карточки как есть
+    return (f"{x / 1e9:.1f} млрд ₽".replace(".", ",") if x >= 1e9 else f"{x / 1e6:.0f} млн ₽" if x >= 1e6
+            else f"{x:,.0f} ₽".replace(",", " "))
 
 
 def pct(x) -> str:

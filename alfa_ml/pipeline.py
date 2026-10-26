@@ -229,9 +229,12 @@ def build_card(a: ProcessedArticle, uid: str, instruction: str | None = None, pr
     bank = sources.search_alfa(query, k=6)
     status = "ok"
     if len(bank) < 2:
-        new_q, _ = ask("bank_query", summary=a.summary, query=query)
-        bank = sources.search_alfa(new_q.get("query", a.summary), k=6)
-        status, query = "revised", f"{query} → {new_q.get('query')}"
+        try:
+            new_q, _ = ask("bank_query", summary=a.summary, query=query)
+            bank = sources.search_alfa(new_q.get("query", a.summary), k=6)
+            status, query = "revised", f"{query} → {new_q.get('query')}"
+        except llm.LLMError:                  # модель недоступна — остаётся то, что нашёл первый поиск
+            status = "skipped"
     tr.add("search_bank_analytics", t0, f"запрос: {query}; найдено {len(bank)}", status=status,
            found=[s.id for s in bank])
     bank = _fresh_bank(bank, tr)
@@ -256,13 +259,19 @@ def build_card(a: ProcessedArticle, uid: str, instruction: str | None = None, pr
             p_news, p_bank = _replan(a, best[0], bank, store, al, p_news, p_bank, query, tr)
         t0 = time.time()
         try:
-            draft, meta = ask("card", news=p_news, company=p_company, channels=p_chans,
+            # дата нужна модели, чтобы прогноз банка о прошедшем событии («пауза 23 октября») не звучал как текущий
+            today = (datetime.fromisoformat(config.AS_OF) if config.AS_OF else datetime.now(timezone.utc)).strftime("%d.%m.%Y")
+            draft, meta = ask("card", today=today, news=p_news, company=p_company, channels=p_chans,
                               bank=p_bank, guidance=guidance, feedback=feedback, instruction=instruction)
         except llm.LLMError as e:
             if best is not None:              # первая попытка есть — оставляем её
                 tr.add("draft_card", t0, f"попытка {attempt}: модель недоступна — остаётся попытка 1", status="error",
                        error=str(e)[:200])
                 break
+            if prev is not None and prev.generated_by == "llm" and instruction == prev.instruction:
+                # Пересборка без нового уточнения (смена контекста, «отчёт за период», вход пользователя): карточка
+                # модели лучше карточки правил — остаётся она. Иначе после дедлайна каждый клик портил бы демо.
+                return prev
             tr.add("draft_card", t0, "модель недоступна — карточка собрана правилами шаблонов", status="error",
                    error=str(e)[:200])
             return _rules_card(a, uid, m, chans, bank, store, rows, prev, instruction, tr)
@@ -371,12 +380,16 @@ def _replan(a, blocks, bank, store, al, p_news, p_bank, query, tr):
     facts_ok = sum(1 for c in flat if c.kind == "fact" and c.verified and c.grounded is not False)
     reasons = []
     if bank and not bank_ok:
-        new_q, _ = ask("bank_query", summary=a.summary, query=query)
-        extra = [s for s in sources.with_next(sources.search_alfa(new_q.get("query", a.summary), k=6)) if s.id not in store]
-        if extra:
-            store.update({s.id: s for s in extra})
-            p_bank = p_bank + al.wrap(extra)
-        reasons.append(f"позиция банка не подтвердилась — новый поиск «{new_q.get('query')}»: +{len(extra)} фрагментов")
+        try:
+            new_q, _ = ask("bank_query", summary=a.summary, query=query)
+        except llm.LLMError:                  # без модели нового запроса не сформулировать — вторая попытка на тех же входах
+            new_q = None
+        if new_q:
+            extra = [s for s in sources.with_next(sources.search_alfa(new_q.get("query", a.summary), k=6)) if s.id not in store]
+            if extra:
+                store.update({s.id: s for s in extra})
+                p_bank = p_bank + al.wrap(extra)
+            reasons.append(f"позиция банка не подтвердилась — новый поиск «{new_q.get('query')}»: +{len(extra)} фрагментов")
     if facts_ok < 2 and len(a.sentences) > len(p_news):
         p_news = al.wrap(a.sentences[:60])
         reasons.append(f"подтверждённых фактов {facts_ok} — в черновик весь текст новости ({len(p_news)} предложений)")
