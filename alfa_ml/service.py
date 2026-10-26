@@ -119,9 +119,10 @@ def prepare(ev: AiPreparationRequested) -> tuple[dict, dict | None]:
         store.save_response(ev.request_id, out)
         return out, None
     co = ev.context.get("company") or {}
-    # Карточки, профиль и правки — под U_* компании: по нему фронтенд спрашивает ленту, сводку и чат.
-    # С UUID Account-Service карточки из подготовки в ленте не находились. В ответе Account — его UUID.
-    uid = co.get("external_id") or ev.company_id
+    # Карточки, результат и профиль — под UUID Account-Service: BI проверяет, что company_id каждой карточки — UUID
+    # из запроса, а версия контекста — из Account. Лента по U_* (сборка product) эти карточки тоже видит:
+    # store.cards добавляет к U_* карточки его UUID.
+    uid = ev.company_id
     store.save_company(ev.company_id, co.get("external_id"), ev.context_version, data.raw_from_event(ev.context))
     company, ctx_version = data.context(uid)[0], data.context_version(uid)
     p = store.profile(f"{ev.requested_by}:{uid}", ev.role)

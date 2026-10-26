@@ -122,13 +122,12 @@ def get_news(news_id: str):
                      "Полная карточка — GET /v1/cards/{cardId}.")
 def feed(company_id: str, role: str = "CEO", user_id: str | None = None, profile_id: str | None = None, period: str = "24h",
          scope: str = "company", status: str = "all", sort_by: str = "rank", collapse: bool = True):
-    company_id = _cid(company_id)
+    # без _cid: на UUID (BI) — только карточки этого UUID, на U_* (product) — и его UUID (store.cards)
     return service.feed(company_id, _profile(profile_id, role, company_id, user_id), period, scope, status, sort_by, collapse)
 
 
 @app.get("/v1/summary", summary="Сводка: счётчики и карточки «самое важное» (форма GET /api/news/summary)")
 def summary(company_id: str, role: str = "CEO", user_id: str | None = None, profile_id: str | None = None, period: str = "24h"):
-    company_id = _cid(company_id)
     return service.summary(company_id, _profile(profile_id, role, company_id, user_id), period)
 
 

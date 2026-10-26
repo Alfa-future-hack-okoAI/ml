@@ -106,11 +106,19 @@ def all_cards() -> list[Card]:
 
 
 def cards(company_id: str, since_hours: int = 72) -> list[Card]:
+    """Карточки компании за окно. По UUID Account — только его карточки (их забирает BI, сверяя company_id).
+    По U_* — ещё и карточки подготовки под UUID этой компании; на одно событие — одна карточка, свежая."""
     since = (clock() - timedelta(hours=since_hours)).isoformat()
     with _lock:
-        rows = _db.execute("select json from cards where company_id=? and published_at>=? order by score desc",
-                           (company_id, since)).fetchall()
-    return [Card.model_validate_json(r[0]) for r in rows]
+        ids = [company_id] + [r[0] for r in _db.execute(
+            "select distinct company_id from companies where external_id=? and company_id<>?", (company_id, company_id))]
+        rows = _db.execute(f"select json from cards where company_id in ({','.join('?' * len(ids))}) and published_at>=? "
+                           "order by score desc", (*ids, since)).fetchall()
+    out = {}
+    for c in (Card.model_validate_json(r[0]) for r in rows):
+        if c.event_id not in out or c.created_at > out[c.event_id].created_at:
+            out[c.event_id] = c
+    return sorted(out.values(), key=lambda c: -c.score)
 
 
 # ── профили: пресеты ролей из profiles/*.yaml + правки пользователя версиями ──

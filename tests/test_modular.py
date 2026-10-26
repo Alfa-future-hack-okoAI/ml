@@ -12,7 +12,7 @@ from alfa_ml.contracts import AiPreparationRequested, ProcessedArticle, TableVal
 
 EVENT = json.loads((config.ROOT / "examples" / "10_ai_preparation_requested.json").read_text(encoding="utf-8"))
 UID = EVENT["company_id"]
-EXT = EVENT["context"]["company"]["external_id"]   # U_*: под ним ML хранит карточки и правки
+EXT = EVENT["context"]["company"]["external_id"]   # U_*: под ним лежит снимок карточек и спрашивает сборка product
 
 
 def test_csv_features_have_formula_and_source():
@@ -109,7 +109,7 @@ def test_prepare_answers_by_account_contract(monkeypatch):
     jsonschema.validate(body, FINISHED_SCHEMA)
     assert body["event_type"] == "company.ai-preparation.completed" and body["request_id"] == EVENT["request_id"]
     assert body["company_id"] == UID                                 # Account получает свой UUID
-    assert res["card_ids"] == [f"card_n-prep_{EXT}"] and res["company_id"] == EXT
+    assert res["card_ids"] == [f"card_n-prep_{UID}"] and res["company_id"] == UID   # BI сверяет company_id с UUID
     shown = service.render_result(res, EVENT["requested_by"])
     assert shown["profile"]["preset"] == "CFO" and 1 <= shown["highlights"][0]["rank"] <= 10
     used = shown["highlights"][0]["dataUsed"]
@@ -119,11 +119,14 @@ def test_prepare_answers_by_account_contract(monkeypatch):
     ev2 = {**EVENT, "event_id": str(uuid.uuid4()), "request_id": str(uuid.uuid4())}
     body2, _ = service.prepare(AiPreparationRequested(**ev2))          # новый запрос, тот же смысл — тот же result_id
     assert body2["result"]["result_id"] == body["result"]["result_id"] and body2["event_id"] != body["event_id"]
-    service.apply_company_ops(EXT, [{"op": "set_company_field", "field": "seasonality", "value": "Summer/Spring_Peak"}], by="test")
+    service.apply_company_ops(UID, [{"op": "set_company_field", "field": "seasonality", "value": "Summer/Spring_Peak"}], by="test")
     ev3 = {**EVENT, "event_id": str(uuid.uuid4()), "request_id": str(uuid.uuid4())}
     body3, _ = service.prepare(AiPreparationRequested(**ev3))          # пользователь уточнил данные — новый результат
     assert body3["result"]["result_id"] != body["result"]["result_id"] and len(built) == 2
-    assert "пик весной и летом" in data.context(EXT)[1][f"user:{EXT}:seasonality"].text   # код → подпись
+    assert "пик весной и летом" in data.context(UID)[1][f"user:{UID}:seasonality"].text   # код → подпись
+    # BI: по UUID — только карточки UUID; product: по U_* — и карточка подготовки этого UUID
+    assert {c.company_id for c in store.cards(UID, 24 * 30)} == {UID}
+    assert f"card_n-prep_{UID}" in {c.card_id for c in store.cards(EXT, 24 * 30)}
 
 
 def test_ml_context_and_excluded_company():
