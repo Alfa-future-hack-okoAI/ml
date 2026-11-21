@@ -170,7 +170,8 @@ def test_replay_without_key_answers_from_cache_and_falls_back_to_rules(monkeypat
     from alfa_ml.api import app
 
     monkeypatch.setattr(config, "LLM_MODE", "replay")
-    k = llm._key(config.MODELS["chat"] + ("+r" if config.REASONING["chat"] else ""), "s", "u")
+    monkeypatch.setitem(config.REASONING, "chat", "on")
+    k = llm._key(config.MODELS["chat"] + "+r", "s", "u")
     llm._db.execute("insert or replace into cache values (?,?,?,?,?)", (k, "m", '{"ok": 1}', 0, 0))
     assert llm.ask_json("chat", "s", "u")[0] == {"ok": 1}
     with pytest.raises(llm.LLMError):
@@ -265,24 +266,153 @@ def test_regenerate_without_model_returns_summary(monkeypatch):
     assert r.status_code == 200 and {"counters", "highlights", "company"} <= set(r.json())
 
 
-def test_replay_keeps_existing_analysis_when_auto_preparation_uses_rules(monkeypatch):
+@pytest.mark.parametrize("slow_first_pass", [True, False])
+def test_refinement_keeps_first_card_when_recheck_cannot_finish(monkeypatch, slow_first_pass):
+    from alfa_ml import llm
+    from alfa_ml.contracts import CollectedNews
+
+    now = 0.0
+    drafted = 0
+    checked = 0
+    monkeypatch.setattr(pipeline.time, "monotonic", lambda: now)
+
+    def fake_ask(name, **context):
+        nonlocal now, drafted, checked
+        assert context["deadline"] <= pipeline.CARD_GENERATION_SECONDS
+        if name == "card":
+            drafted += 1
+            source = context["news"][0]
+            draft = {"what_happened": [{"text": f"Черновик {drafted}", "kind": "fact", "quote": source.text,
+                                        "source_ids": [source.id]}]}
+            if drafted == 1:
+                draft["why_important"] = [{"text": "Вывод без источника", "kind": "ai"}]
+            return draft, {"model": "test-draft", "cached": False}
+        if name == "check":
+            checked += 1
+            if checked == 2:
+                raise llm.LLMError("провайдер проверки не ответил")
+            if slow_first_pass:
+                now = 100.0
+            return {"verdicts": [{"i": 0, "grounded": True}]}, {"model": "test-check"}
+        assert name == "bank_query"
+        return {}, {}
+
+    monkeypatch.setattr(pipeline, "ask", fake_ask)
+    article = pipeline.rules_article(CollectedNews(
+        id="refinement-news", source="manual", external_id="refinement-news", title="ЦБ повысил ставку",
+        content="Банк России повысил ключевую ставку до 16% годовых.", published_at=datetime.now(timezone.utc),
+    ))
+    card = pipeline.build_card(article, data.demo_companies()[0])
+    assert card.what_happened[0].text == "Черновик 1"
+    assert drafted == checked == (1 if slow_first_pass else 2)
+
+
+def test_expired_generation_budget_never_calls_provider(monkeypatch):
+    import time
+    from alfa_ml import llm
+
+    monkeypatch.setattr(config, "LLM_MODE", "live")
+    monkeypatch.setattr(llm._client.chat.completions, "create", lambda **kwargs: pytest.fail("Provider called"))
+    with pytest.raises(llm.LLMError, match="время на генерацию истекло"):
+        llm.ask_json("card", "test", "expired-budget", deadline=time.monotonic() - 1)
+
+
+def test_chat_routes_and_answers_within_the_same_deadline(monkeypatch):
+    from alfa_ml import llm
+
+    now = 100.0
+    deadlines = []
+
+    def ask(name, *, deadline, **context):
+        nonlocal now
+        deadlines.append(deadline)
+        if name == "chat_router":
+            now = deadline
+            return {"class": "question"}, {}
+        assert name == "chat_answer" and deadline == now
+        raise llm.LLMError("время на генерацию истекло")
+
+    monkeypatch.setattr(service.time, "monotonic", lambda: now)
+    monkeypatch.setattr(pipeline, "ask", ask)
+    uid = data.demo_companies()[0]
+    answer = service.chat(uid, store.profile("chat-deadline"), "Что будет со ставкой?")
+    assert deadlines == [100.0 + service.CHAT_GENERATION_SECONDS] * 2
+    assert answer["generated_by"] == "rules"
+
+
+def test_low_reasoning_is_sent_and_cached_separately(monkeypatch):
+    from types import SimpleNamespace
+    from alfa_ml import llm
+
+    options = []
+
+    def complete(*, extra_body, **kwargs):
+        options.append(extra_body)
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content='{"ok":true}'))],
+                               usage=SimpleNamespace(cost=0, total_tokens=3))
+
+    monkeypatch.setattr(config, "LLM_MODE", "live")
+    monkeypatch.setattr(llm._client.chat.completions, "create", complete)
+    monkeypatch.setitem(config.REASONING, "card", "low")
+    llm.ask_json("card", "test", "test-reasoning-cache")
+    assert llm.ask_json("card", "test", "test-reasoning-cache")[1]["cached"]
+    monkeypatch.setitem(config.REASONING, "card", "off")
+    llm.ask_json("card", "test", "test-reasoning-cache")
+    assert options == [{"reasoning": {"effort": "low"}}, {"reasoning": {"enabled": False}}]
+
+
+@pytest.mark.parametrize("mode", ["replay", "live"])
+def test_keeps_existing_analysis_when_auto_preparation_uses_rules(monkeypatch, mode):
     from datetime import timedelta
     from alfa_ml.contracts import Card
 
-    monkeypatch.setattr(config, "LLM_MODE", "replay")
+    monkeypatch.setattr(config, "LLM_MODE", mode)
     now = store.clock()
-    company_id, external_id = str(uuid.uuid4()), "U_919191"
+    company_id, external_id = str(uuid.uuid4()), "U_919191" if mode == "replay" else "U_919192"
     store.save_company(company_id, external_id, None, {})
-    archived = Card(card_id="replay-test-llm", event_id="replay-same-news", company_id=external_id,
+    archived = Card(card_id=f"{mode}-test-llm", event_id="same-news", company_id=external_id,
                     status="high_risk", level="high", score=0.8, what_happened=[], why_important=[],
                     consequences=[], actions=[], bank_view=[], channels=[], factors=[], sources={},
                     disclaimer="", trace=[], created_at=now - timedelta(minutes=1))
-    fallback = archived.model_copy(update={"card_id": "replay-test-rules", "company_id": company_id,
+    fallback = archived.model_copy(update={"card_id": f"{mode}-test-rules", "company_id": company_id,
                                           "generated_by": "rules", "created_at": now})
     store.save_card(archived, now)
     store.save_card(fallback, now)
     assert [card.card_id for card in store.cards(external_id)] == [archived.card_id]
     assert [card.card_id for card in store.cards(company_id)] == [fallback.card_id]
+    updated = fallback.model_copy(update={"generated_by": "llm", "version": 2})
+    store.save_card(updated, now)
+    assert store.cards(external_id) == [updated]
+
+
+def test_new_live_preparation_retries_card_created_when_model_was_unavailable(monkeypatch):
+    from alfa_ml import roles
+
+    article = _art("retry-preparation", "Банк России сохранил ставку", 0, "key_rate", {"rate_new": 14.0})
+    request = AiPreparationRequested(**{**EVENT, "company_id": str(uuid.uuid4()), "request_id": str(uuid.uuid4())})
+    monkeypatch.setattr(service, "_pick", lambda *args: ([(None, article)], []))
+    monkeypatch.setattr(roles, "get", lambda *args: {})
+    drafts = []
+
+    def build(art, uid, instruction, prev):
+        card = pipeline.Card(card_id=f"card_{art.event_id}_{uid}", event_id=art.event_id, company_id=uid,
+                             status="high_risk", level="medium", score=0.6, what_happened=[], why_important=[],
+                             consequences=[], actions=[], bank_view=[], channels=[], factors=[], sources={},
+                             disclaimer="", trace=[], created_at=datetime.now(timezone.utc),
+                             context_version=data.context_version(uid), version=prev.version + 1 if prev else 1,
+                             generated_by="llm" if prev else "rules")
+        drafts.append(card)
+        return card
+
+    monkeypatch.setattr(pipeline, "build_card", build)
+    monkeypatch.setattr(config, "LLM_MODE", "live")
+    first, initial_result = service.prepare(request)
+    assert service.prepare(request)[0] == first and len(drafts) == 1
+    second, new_result = service.prepare(request.model_copy(update={"request_id": str(uuid.uuid4())}))
+    assert second["result"]["result_id"] != first["result"]["result_id"]
+    assert [card.generated_by for card in drafts] == ["rules", "llm"]
+    assert service.render_result(initial_result)["highlights"][0]["version"] == 1
+    assert service.render_result(new_result)["highlights"][0]["version"] == 2
 
 
 def test_feed_actions_hide_and_pin():

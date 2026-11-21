@@ -10,7 +10,14 @@ from openai import OpenAI
 from alfa_ml import config
 
 # с пустым ключом OpenAI() падает при создании; в replay клиент не вызывается (ask_json отвечает из кэша или отказом)
-_client = OpenAI(api_key=config.LLM_API_KEY or "replay", base_url=config.LLM_BASE_URL, timeout=180, max_retries=0)
+REQUEST_TIMEOUT_SECONDS = 180
+REASONING_OPTIONS = {
+    "off": ("", {"reasoning": {"enabled": False}}),
+    "on": ("+r", {}),
+    "low": ("+r:low", {"reasoning": {"effort": "low"}}),
+}
+_client = OpenAI(api_key=config.LLM_API_KEY or "replay", base_url=config.LLM_BASE_URL,
+                 timeout=REQUEST_TIMEOUT_SECONDS, max_retries=0)
 _db = sqlite3.connect(config.STATE_DIR / "llm_cache.sqlite", check_same_thread=False)
 _db.execute("create table if not exists cache (k text primary key, model text, response text, cost real, ts real)")
 _lock = threading.Lock()
@@ -32,11 +39,12 @@ def _parse_json(text: str) -> dict:
     return json.JSONDecoder().raw_decode(text[start:])[0]   # первый объект: Kimi иногда пишет два JSON подряд
 
 
-def ask_json(role: str, system: str, user: str, *, retries: int = 3) -> tuple[dict, dict]:
+def ask_json(role: str, system: str, user: str, *, retries: int = 3,
+             deadline: float | None = None) -> tuple[dict, dict]:
     """Возвращает (JSON-ответ, метаданные вызова для трассировки)."""
     model = config.MODELS.get(role) or config.EVAL_MODELS[role]
-    reasoning = config.REASONING.get(role, False)
-    k = _key(model + ("+r" if reasoning else ""), system, user)
+    cache_suffix, request_options = REASONING_OPTIONS.get(config.REASONING.get(role, "off"), REASONING_OPTIONS["off"])
+    k = _key(model + cache_suffix, system, user)
     with _lock:
         row = _db.execute("select response, cost from cache where k=?", (k,)).fetchone()
     if row:
@@ -45,12 +53,15 @@ def ask_json(role: str, system: str, user: str, *, retries: int = 3) -> tuple[di
         raise LLMError("ключа к моделям нет: режим replay, доступны только ответы из снапшота")
     last = None
     for attempt in range(1, retries + 1):
+        timeout = REQUEST_TIMEOUT_SECONDS if deadline is None else min(REQUEST_TIMEOUT_SECONDS, deadline - time.monotonic())
+        if timeout <= 0:
+            raise LLMError(f"{model}: время на генерацию истекло") from last
         try:
             t = time.time()
             r = _client.chat.completions.create(
-                model=model, temperature=0,
+                model=model, temperature=0, timeout=timeout,
                 messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
-                extra_body={} if reasoning else {"reasoning": {"enabled": False}},
+                extra_body=request_options,
             )
             text = r.choices[0].message.content or ""
             data = _parse_json(text)
@@ -63,9 +74,12 @@ def ask_json(role: str, system: str, user: str, *, retries: int = 3) -> tuple[di
                           "tokens": r.usage.total_tokens, "sec": round(time.time() - t, 1)}
         except Exception as e:  # сеть, обрыв прокси, кривой JSON — повторяем
             last = e
-            if "Budget has been exceeded" in str(e):
+            if attempt == retries or "Budget has been exceeded" in str(e):
                 break
-            time.sleep(3 * attempt)
+            delay = 3 * attempt
+            if deadline is not None and time.monotonic() + delay >= deadline:
+                break
+            time.sleep(delay)
     raise LLMError(f"{model}: {type(last).__name__}: {str(last)[:300]}")
 
 

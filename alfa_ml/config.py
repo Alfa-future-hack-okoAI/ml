@@ -24,10 +24,11 @@ MODELS = {
 }
 
 # Скрытые рассуждения моделей — основная часть цены (Qwen: 699 из 741 выходного токена, ×15 к стоимости).
-# По умолчанию выключены; включить для роли: REASONING_CARD=on.
+# По умолчанию выключены; REASONING_CARD=on использует уровень провайдера,
+# REASONING_CARD=low задаёт минимальный уровень для модели с обязательными рассуждениями.
 # Чат — малый поток, а без рассуждений Qwen путал противоречащие прогнозы банка (13,5% июля vs 14% сентября),
 # поэтому для чата рассуждения включены по умолчанию.
-REASONING = {role: os.environ.get(f"REASONING_{role.upper()}", "on" if role == "chat" else "off") == "on" for role in MODELS}
+REASONING = {role: os.environ.get(f"REASONING_{role.upper()}", "on" if role == "chat" else "off") for role in MODELS}
 
 # Модели только для оценки качества (tools/eval_*.py): в пайплайне не участвуют, поэтому не оценивают свою работу.
 # Отдельно от MODELS, чтобы не менять pipeline_version.

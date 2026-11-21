@@ -116,7 +116,7 @@ def all_cards() -> list[Card]:
 
 def cards(company_id: str, since_hours: int = 72) -> list[Card]:
     """Карточки компании за окно. По UUID Account — только его карточки (их забирает BI, сверяя company_id).
-    По U_* — ещё и карточки подготовки под UUID этой компании; на одно событие — одна карточка, свежая."""
+    По U_* — ещё и карточки подготовки под UUID; на одно событие — свежая карточка модели, если она есть."""
     since = (clock() - timedelta(hours=since_hours)).isoformat()
     with _lock:
         ids = [company_id] + [r[0] for r in _db.execute(
@@ -126,17 +126,14 @@ def cards(company_id: str, since_hours: int = 72) -> list[Card]:
     out = {}
     for c in (Card.model_validate_json(r[0]) for r in rows):
         previous = out.get(c.event_id)
-        if previous is None or _feed_card_order(c, company_id) > _feed_card_order(previous, company_id):
+        if previous is None or _feed_card_order(c) > _feed_card_order(previous):
             out[c.event_id] = c
     return sorted(out.values(), key=lambda c: -c.score)
 
 
-def _feed_card_order(card: Card, company_id: str) -> tuple[bool, datetime]:
-    # In replay, automatic preparation under an Account UUID must not hide
-    # the existing analysis when the display uses the company's dataset ID.
-    prepared_by_rules = (config.LLM_MODE == "replay" and card.company_id != company_id
-                         and card.generated_by == "rules")
-    return not prepared_by_rules, card.created_at
+def _feed_card_order(card: Card) -> tuple[bool, datetime]:
+    # A provider outage can also produce a rules card while ML is in live mode.
+    return card.generated_by == "llm", card.created_at
 
 
 # ── профили: пресеты ролей из profiles/*.yaml + правки пользователя версиями ──

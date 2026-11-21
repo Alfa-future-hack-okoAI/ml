@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import threading
+import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -109,6 +110,10 @@ def _pick(sel: Selection, uid: str, company: dict, p: Profile) -> tuple[list, li
     return chosen, skipped[:20]
 
 
+def _retry_rules_card(card: Card) -> bool:
+    return config.LLM_MODE == "live" and card.generated_by == "rules"
+
+
 def prepare(ev: AiPreparationRequested) -> tuple[dict, dict | None]:
     """→ (ответное событие completed/failed, сохранённый результат). Повтор того же request_id — тот же ответ."""
     if (prev := store.response(ev.request_id)) is not None:
@@ -136,7 +141,7 @@ def prepare(ev: AiPreparationRequested) -> tuple[dict, dict | None]:
     with lock:                                    # одинаковое смысловое задание не генерируется параллельно
         res = store.result_by_key(key)
         if res is not None and any(
-            (current := store.card(card_id)) is None or current.version != version
+            (current := store.card(card_id)) is None or current.version != version or _retry_rules_card(current)
             for card_id, version in res.get("card_versions", {}).items()
         ):
             res = None
@@ -144,7 +149,7 @@ def prepare(ev: AiPreparationRequested) -> tuple[dict, dict | None]:
             cards, reason = [], None
             for m, a in chosen:
                 old = store.card(f"card_{a.event_id}_{uid}")
-                if old and old.context_version == ctx_version:     # тот же контекст и те же правки — не пересобираем
+                if old and old.context_version == ctx_version and not _retry_rules_card(old):
                     cards.append(old)
                     continue
                 if not _budget_left():
@@ -537,28 +542,29 @@ def apply_company_ops(company_id: str, ops: list[dict], by: str) -> list[str]:
 
 
 # ── операции изменения: перестроить карточку с уточнением ───────────────────
-def rebuild_card(card_id: str, instruction: str | None) -> Card:
+def rebuild_card(card_id: str, instruction: str | None, *, deadline: float | None = None) -> Card:
     old = store.card(card_id)
     if not old:
         raise KeyError(card_id)
     a = store.article(old.event_id)
-    card = pl.build_card(a, old.company_id, instruction=instruction, prev=old)
+    card = pl.build_card(a, old.company_id, instruction=instruction, prev=old, deadline=deadline)
     store.save_card(card, a.published_at)
     return card
 
 
 # ── операции изменения: новый шаблон или признак — черновик → проверка → подтверждение ──
-def make_draft(kind: str, request: str, company_id: str, profile_id: str) -> dict:
+def make_draft(kind: str, request: str, company_id: str, profile_id: str, *, deadline: float | None = None) -> dict:
     """LLM пишет YAML по просьбе, код проверяет; при ошибке — одна попытка исправить. Применяется только после подтверждения."""
     example = (config.TEMPLATES_DIR / "key_rate.yaml").read_text(encoding="utf-8")
     feats = features.load_all()
     error, text = None, ""
     for _ in (1, 2):
         if kind == "template":
-            out, _m = pl.ask("draft_template", request=request, example=example, features=feats, error=error, previous=text)
+            out, _m = pl.ask("draft_template", request=request, example=example, features=feats,
+                             error=error, previous=text, deadline=deadline)
         else:
             out, _m = pl.ask("draft_feature", request=request, features=feats, raw_fields=sorted(data.RAW_FIELDS),
-                             error=error, previous=text)
+                             error=error, previous=text, deadline=deadline)
         # признак модель отдаёт объектом (YAML-строкой она ломала отступы), шаблон — YAML-строкой; храним YAML
         text = yaml.safe_dump(out["feature"], allow_unicode=True, sort_keys=False) if isinstance(out.get("feature"), dict)             else out.get("yaml", "")
         try:
@@ -600,11 +606,15 @@ def apply_draft(draft_id: str) -> dict:
 
 
 # ── чат: роутер → вопрос с цитатами / изменение через операции из закрытого списка ──
+CHAT_GENERATION_SECONDS = 165  # Keep a margin for Insight's 180-second ML timeout.
+
+
 def chat(company_id: str, p: Profile, message: str, card_id: str | None = None) -> dict:
     trace = []
+    deadline = time.monotonic() + CHAT_GENERATION_SECONDS
     pending = store.pending_draft(p.profile_id)
     try:
-        route, _ = pl.ask("chat_router", message=message, pending=bool(pending))
+        route, _ = pl.ask("chat_router", message=message, pending=bool(pending), deadline=deadline)
     except llm.LLMError as e:              # нет ключа (replay) или обрыв провайдера: изменения — нет, ответ — поиском
         trace.append({"step": "route", "class": "question", "note": "модель недоступна — без классификации"})
         return answer_without_llm(company_id, message, card_id, trace, e)
@@ -630,7 +640,7 @@ def chat(company_id: str, p: Profile, message: str, card_id: str | None = None) 
         what = f"шаблон «{res['id']}» v{res['version']}" if res["applied"] == "template" else f"признак «{res['name']}» v{res['version']}"
         return {"content": f"Готово: {what} сохранён для вашей компании. {res.get('note', '')}".strip(), "applied": res, "trace": trace}
     if cls == "preference":
-        out, _ = pl.ask("chat_preference", message=message, templates=list(tpl.load_all().values()))
+        out, _ = pl.ask("chat_preference", message=message, templates=list(tpl.load_all().values()), deadline=deadline)
         q, done = apply_ops(p, out.get("ops", []) or [])
         trace.append({"step": "preference_ops", "ops": out.get("ops"), "applied": done, "profile_version": q.version})
         text = ("Готово: " + "; ".join(done) + f". Версия профиля {q.version}.") if done else \
@@ -641,7 +651,7 @@ def chat(company_id: str, p: Profile, message: str, card_id: str | None = None) 
         editable = {f.name for f in features.load_all() if f.editable}
         out, _ = pl.ask("chat_change", message=message, features=[r for r in rows if r.name in editable],
                         locked=[r for r in rows if r.name not in editable], has_card=bool(card_id),
-                        overrides=store.overrides(company_id))
+                        overrides=store.overrides(company_id), deadline=deadline)
         ops = out.get("ops", []) or []
         trace.append({"step": "change_ops", "ops": ops})
         parts, extra = [], {}
@@ -655,14 +665,14 @@ def chat(company_id: str, p: Profile, message: str, card_id: str | None = None) 
                 if not card_id:
                     parts.append("чтобы перестроить карточку, откройте её и повторите просьбу")
                     continue
-                c = rebuild_card(card_id, o.get("instruction") or message)
+                c = rebuild_card(card_id, o.get("instruction") or message, deadline=deadline)
                 parts.append(f"карточка перестроена, версия {c.version}")
                 extra["card"] = highlight(view(c, p) or ProfileView(profile_id=p.profile_id, profile_version=p.version,
                                                                      rank=0, card=c, blocks=p.block_order), p)
                 trace.append({"step": "rebuild_card", "card_id": card_id, "version": c.version})
             elif o.get("op") in ("add_template", "add_feature"):
                 kind = o["op"].split("_")[1]
-                d = make_draft(kind, o.get("request") or message, company_id, p.profile_id)
+                d = make_draft(kind, o.get("request") or message, company_id, p.profile_id, deadline=deadline)
                 extra["draft"] = d
                 trace.append({"step": f"draft_{kind}", "draft_id": d["draft_id"], "status": d["status"], "error": d["error"]})
                 parts.append(f"черновик {('шаблона' if kind == 'template' else 'признака')} готов — проверьте и ответьте «применить»"
@@ -672,10 +682,10 @@ def chat(company_id: str, p: Profile, message: str, card_id: str | None = None) 
         reason = (out.get("reason") or "").strip()
         text = (("Готово: " + "; ".join(parts) + ".") + (f" {reason}" if reason else "")) if parts             else f"Не получилось перевести просьбу в изменение: {reason}"
         return {"content": text, **extra, "company": company_view(company_id)["features"] if company_ops else None, "trace": trace}
-    return answer(company_id, message, card_id, trace)
+    return answer(company_id, message, card_id, trace, deadline=deadline)
 
 
-def answer(company_id: str, message: str, card_id: str | None, trace: list) -> dict:
+def answer(company_id: str, message: str, card_id: str | None, trace: list, *, deadline: float | None = None) -> dict:
     """Вопрос: источники — карточка (если открыта) + профиль компании + поиск по аналитике банка."""
     srcs = {}
     if card_id and (c := store.card(card_id)):
@@ -689,7 +699,7 @@ def answer(company_id: str, message: str, card_id: str | None, trace: list) -> d
     # от новых к старым: при противоречии прогнозов модель должна видеть свежий первым
     short = al.wrap(sorted(srcs.values(), key=lambda s: s.published_at.timestamp() if s.published_at else 0, reverse=True))
     try:
-        ans, meta = pl.ask("chat_answer", message=message, sources=short)
+        ans, meta = pl.ask("chat_answer", message=message, sources=short, deadline=deadline)
     except llm.LLMError as e:
         return answer_without_llm(company_id, message, card_id, trace, e)
     claims = []

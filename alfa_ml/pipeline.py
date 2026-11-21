@@ -23,9 +23,9 @@ def prompts() -> dict:
     return yaml.safe_load((config.ROOT / "prompts" / "prompts.yaml").read_text(encoding="utf-8"))
 
 
-def ask(name: str, **ctx) -> tuple[dict, dict]:
+def ask(name: str, *, deadline: float | None = None, **ctx) -> tuple[dict, dict]:
     p = prompts()[name]
-    return llm.ask_json(p["role"], p["system"], _env.from_string(p["user"]).render(**ctx))
+    return llm.ask_json(p["role"], p["system"], _env.from_string(p["user"]).render(**ctx), deadline=deadline)
 
 
 class Trace:
@@ -209,9 +209,16 @@ class Aliases:
         return [self.to_full.get(str(i).strip("[] "), str(i)) for i in ids]
 
 
-def build_card(a: ProcessedArticle, uid: str, instruction: str | None = None, prev: Card | None = None) -> Card:
+CARD_GENERATION_SECONDS = 165  # Insight waits up to 180 seconds for ML.
+BANK_QUERY_SECONDS = 15
+
+
+def build_card(a: ProcessedArticle, uid: str, instruction: str | None = None, prev: Card | None = None,
+               *, deadline: float | None = None) -> Card:
     """instruction — уточнение пользователя из чата («подробнее про импорт из Китая»); prev — прежняя версия карточки."""
     tr = Trace()
+    card_deadline = time.monotonic() + CARD_GENERATION_SECONDS
+    deadline = card_deadline if deadline is None else min(deadline, card_deadline)
     t0 = time.time()
     company, company_src, rows = data.context(uid)
     m = match(a, uid, company)
@@ -230,7 +237,8 @@ def build_card(a: ProcessedArticle, uid: str, instruction: str | None = None, pr
     status = "ok"
     if len(bank) < 2:
         try:
-            new_q, _ = ask("bank_query", summary=a.summary, query=query)
+            new_q, _ = ask("bank_query", summary=a.summary, query=query,
+                           deadline=min(deadline, time.monotonic() + BANK_QUERY_SECONDS))
             bank = sources.search_alfa(new_q.get("query", a.summary), k=6)
             status, query = "revised", f"{query} → {new_q.get('query')}"
         except llm.LLMError:                  # модель недоступна — остаётся то, что нашёл первый поиск
@@ -254,15 +262,21 @@ def build_card(a: ProcessedArticle, uid: str, instruction: str | None = None, pr
         p_chans.append(ch.model_copy(update={"source_ids": [al.to_short.get(i, i) for i in ch.source_ids]}))
     feedback: list[str] = []
     best = None
+    first_attempt_started = time.monotonic()
     for attempt in (1, 2):
         if attempt == 2:
-            p_news, p_bank = _replan(a, best[0], bank, store, al, p_news, p_bank, query, tr)
+            now = time.monotonic()
+            if deadline - now < now - first_attempt_started:
+                tr.add("replan", time.time(), "не хватит времени на повторную генерацию и проверку", status="skipped")
+                break
+            p_news, p_bank = _replan(a, best[0], bank, store, al, p_news, p_bank, query, tr, deadline)
         t0 = time.time()
         try:
             # дата нужна модели, чтобы прогноз банка о прошедшем событии («пауза 23 октября») не звучал как текущий
             today = (datetime.fromisoformat(config.AS_OF) if config.AS_OF else datetime.now(timezone.utc)).strftime("%d.%m.%Y")
             draft, meta = ask("card", today=today, news=p_news, company=p_company, channels=p_chans,
-                              bank=p_bank, guidance=guidance, feedback=feedback, instruction=instruction)
+                              bank=p_bank, guidance=guidance, feedback=feedback, instruction=instruction,
+                              deadline=deadline)
         except llm.LLMError as e:
             if best is not None:              # первая попытка есть — оставляем её
                 tr.add("draft_card", t0, f"попытка {attempt}: модель недоступна — остаётся попытка 1", status="error",
@@ -310,7 +324,8 @@ def build_card(a: ProcessedArticle, uid: str, instruction: str | None = None, pr
         try:
             used = sorted({i for c in flat for i in c.source_ids})
             short_claims = [c.model_copy(update={"source_ids": [al.to_short.get(i, i) for i in c.source_ids]}) for c in flat]
-            verdict, meta = ask("check", sources=al.wrap([store[i] for i in used]), claims=short_claims)
+            verdict, meta = ask("check", sources=al.wrap([store[i] for i in used]), claims=short_claims,
+                                deadline=deadline)
             for v in verdict.get("verdicts", []):
                 i = v.get("i")
                 if isinstance(i, int) and 0 <= i < len(flat):
@@ -321,6 +336,10 @@ def build_card(a: ProcessedArticle, uid: str, instruction: str | None = None, pr
                    status="ok" if all(c.grounded is not False for c in flat) else "revised", model=meta["model"],
                    issues=feedback[n_quote:])
         except llm.LLMError as e:
+            if best is not None:
+                tr.add("check_grounding", t0, "проверка повторной версии недоступна — остаётся первый вариант",
+                       status="error", error=str(e))
+                break
             tr.add("check_grounding", t0, "проверка недоступна — карточка пропущена без неё", status="error", error=str(e))
         # доработка может выйти хуже исходника — оставляем версию с меньшим числом замечаний
         if best is None or len(feedback) < best[1]:
@@ -371,7 +390,7 @@ def _fresh_bank(bank: list[Sentence], tr: Trace) -> list[Sentence]:
     return bank
 
 
-def _replan(a, blocks, bank, store, al, p_news, p_bank, query, tr):
+def _replan(a, blocks, bank, store, al, p_news, p_bank, query, tr, deadline):
     """Перед второй попыткой агент смотрит, ЧЕГО не хватило в первой, и меняет входы, а не только просит переписать:
     позиция банка не подтвердилась — новый поиск по аналитике другим запросом; мало подтверждённых фактов —
     весь текст новости вместо первых 25 предложений. Решение и причина — в трассе."""
@@ -382,7 +401,8 @@ def _replan(a, blocks, bank, store, al, p_news, p_bank, query, tr):
     reasons = []
     if bank and not bank_ok:
         try:
-            new_q, _ = ask("bank_query", summary=a.summary, query=query)
+            new_q, _ = ask("bank_query", summary=a.summary, query=query,
+                           deadline=min(deadline, time.monotonic() + BANK_QUERY_SECONDS))
         except llm.LLMError:                  # без модели нового запроса не сформулировать — вторая попытка на тех же входах
             new_q = None
         if new_q:
