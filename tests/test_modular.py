@@ -144,6 +144,67 @@ def test_ml_context_and_excluded_company():
     assert res is None and body["error"]["code"] == "EXCLUDED_COMPANY"
 
 
+def test_scheduled_preparation_drains_more_than_five_and_keeps_existing_cards(monkeypatch, request):
+    import jsonschema
+    import sqlite3
+    from copy import deepcopy
+    from types import SimpleNamespace
+
+    db = sqlite3.connect(":memory:")
+    store._db.backup(db)
+    monkeypatch.setattr(store, "_db", db)
+    request.addfinalizer(db.close)
+    now = datetime(2030, 1, 2, 3, tzinfo=timezone.utc)
+    company = str(uuid.uuid4())
+    original = deepcopy(EVENT["context"])
+    original["company"]["external_id"] = "U_919192"
+    accepted = []
+    for index in range(103):
+        article = _art(f"daily-{index:03}", f"Тестовая новость {index}", 0, "key_rate", {"rate_new": index})
+        store.save_article(article.model_copy(update={"published_at": now}))
+        accepted.append(article.event_id)
+    future = _art("daily-future", "Дата позже утреннего запуска", 0, "key_rate", {})
+    store.save_article(future.model_copy(update={"published_at": datetime(2030, 1, 2, 4, tzinfo=timezone.utc)}))
+
+    def card_for(article_id, company_id, *, version=1):
+        return pipeline.Card(card_id=f"card_{article_id}_{company_id}", event_id=article_id, company_id=company_id,
+                             status="high_risk", level="medium", score=0.7, what_happened=[], why_important=[],
+                             consequences=[], actions=[], bank_view=[], channels=[], factors=[], sources={},
+                             disclaimer="", trace=[], created_at=now, version=version,
+                             context_version=EVENT["context_version"])
+
+    native = card_for(accepted[0], company, version=4)
+    legacy = card_for(accepted[1], original["company"]["external_id"], version=3)
+    store.save_card(native, now)
+    store.save_card(legacy, now)
+    monkeypatch.setattr(config, "LLM_MODE", "live")
+    monkeypatch.setattr(pipeline, "match", lambda *args: SimpleNamespace(score=0.9))
+    monkeypatch.setattr(service.stories, "group", lambda articles: {
+        accepted[2]: {"story_id": accepted[1]},
+        accepted[1]: {"story_id": accepted[1]},
+    })
+    built = []
+
+    def build(article, uid):
+        built.append(article.event_id)
+        return card_for(article.event_id, uid)
+
+    monkeypatch.setattr(pipeline, "build_card", build)
+    for batch in range(21):
+        request_id = str(uuid.uuid4())
+        request = AiPreparationRequested(**{**EVENT, "company_id": company, "context": original,
+            "event_id": request_id, "request_id": request_id,
+            "selection": {"lookback_hours": 168, "max_news": 5, "scheduled_for": now}})
+        body, result = service.prepare(request)
+        jsonschema.validate(body, FINISHED_SCHEMA)
+        assert len(result["card_ids"]) == (5 if batch < 20 else 0)
+        assert body["result"]["remaining_news"] == max(0, 95 - batch * 5)
+        assert service.prepare(request)[0] == body
+    assert built == accepted[3:]
+    assert store.card(native.card_id) == native
+    assert store.card(legacy.card_id) == legacy
+
+
 def test_feed_labels_company_news():
     uid = data.demo_companies()[0]
     a = ProcessedArticle(news_id="n-feed", event_id="n-feed", title="Ставка сохранена", url=None,

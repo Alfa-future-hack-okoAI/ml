@@ -9,6 +9,7 @@ import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+from weakref import WeakValueDictionary
 
 import yaml
 
@@ -51,8 +52,8 @@ def handle_news(news: CollectedNews, event_id: str, companies: list[str] | None 
 
 # ── карточки по запросу Account-Service: requested → результат у ML → completed / failed ──
 # Контракт: Account-Service README_RABBITMQ.md, contracts/company.ai-preparation.finished.v1.schema.json.
-_key_locks: dict[str, threading.Lock] = {}
-_key_locks_guard = threading.Lock()
+_company_locks: WeakValueDictionary[str, threading.Lock] = WeakValueDictionary()
+_company_locks_guard = threading.Lock()
 
 
 def pipeline_version() -> str:
@@ -77,6 +78,23 @@ def _finished(ev: AiPreparationRequested, result: dict | None = None, error: dic
             "occurred_at": datetime.now(timezone.utc).isoformat(), "request_id": ev.request_id,
             "company_id": ev.company_id, "role": ev.role, "context_version": ev.context_version,
             "result": result, "error": error}
+
+
+def _save_preparation_result(ev: AiPreparationRequested, key: str, ctx_version: str | None,
+                             news_revision: str, pv: str, cards: list[Card], skipped: list, reason: str | None,
+                             *, remaining_news: int | None = None) -> tuple[dict, dict]:
+    result = {"result_id": str(uuid.uuid4()), "generated_at": datetime.now(timezone.utc).isoformat(),
+              "company_id": ev.company_id, "role": ev.role, "context_version": ev.context_version,
+              "ml_context_version": ctx_version, "selection": ev.selection.model_dump(mode="json", exclude_none=True),
+              "news_revision": news_revision, "pipeline_version": pv, "card_ids": [c.card_id for c in cards],
+              "card_versions": {c.card_id: c.version for c in cards}, "skipped": skipped, "reason": reason}
+    ref = {k: result[k] for k in ("result_id", "news_revision", "pipeline_version", "generated_at")}
+    if remaining_news is not None:
+        ref["remaining_news"] = remaining_news
+    store.save_result(result["result_id"], key, result)
+    response = _finished(ev, result=ref)
+    store.save_response(ev.request_id, response)
+    return response, result
 
 
 def _pick(sel: Selection, uid: str, company: dict, p: Profile) -> tuple[list, list]:
@@ -116,6 +134,72 @@ def _retry_rules_card(card: Card) -> bool:
 
 def prepare(ev: AiPreparationRequested) -> tuple[dict, dict | None]:
     """→ (ответное событие completed/failed, сохранённый результат). Повтор того же request_id — тот же ответ."""
+    # Both consumers can receive work for the same company. Its context and cards
+    # must stay consistent while a batch is in progress.
+    with _company_locks_guard:
+        lock = _company_locks.setdefault(ev.company_id, threading.Lock())
+    with lock:
+        return _prepare(ev)
+
+
+def _prepare_daily_batch(ev: AiPreparationRequested, company: dict, ctx_version: str | None,
+                         scheduled_for: datetime) -> tuple[dict, dict | None]:
+    uid = ev.company_id
+    external_id = ev.context["company"].get("external_id")
+    covered = store.covered_events(uid, external_id)
+    articles = store.articles(ev.selection.lookback_hours, 1, as_of=scheduled_for.astimezone(timezone.utc))
+    stories_by_news = stories.group(articles)
+
+    def story_id(article):
+        return stories_by_news.get(article.news_id, {}).get("story_id") or article.event_id
+
+    taken = {story_id(article) for article in articles if article.event_id in covered}
+    matches = sorted(((pl.match(article, uid, company), article) for article in articles
+                      if article.templates and article.event_id not in covered),
+                     key=lambda match: (-match[0].score, match[1].event_id))
+    missing = []
+    for match, article in matches:
+        if match.score < config.MIN_MATCH_SCORE:
+            break
+        group = story_id(article)
+        if group not in taken:
+            taken.add(group)
+            missing.append(article)
+
+    batch = missing[:ev.selection.max_news]
+    cards = []
+    stop_reason = None
+    for article in batch:
+        if config.LLM_MODE != "live":
+            stop_reason = ("MODEL_UNAVAILABLE", "Для утренней подготовки требуется доступ к LLM")
+            break
+        if not _budget_left():
+            stop_reason = ("BUDGET_EXHAUSTED", "Бюджет LLM исчерпан")
+            break
+        try:
+            card = pl.build_card(article, uid)
+        except llm.LLMError:
+            stop_reason = ("MODEL_UNAVAILABLE", "LLM не завершила подготовку карточки")
+            break
+        if card.generated_by != "llm":
+            stop_reason = ("MODEL_UNAVAILABLE", "LLM не завершила подготовку карточки")
+            break
+        if store.save_card(card, article.published_at, overwrite=False):
+            cards.append(card)
+    if stop_reason is not None and not cards:
+        code, message = stop_reason
+        out = _finished(ev, error={"code": code, "retryable": True, "message": message})
+        store.save_response(ev.request_id, out)
+        return out, None
+
+    revision = f"n{len(cards)}:" + hashlib.sha256("|".join(c.event_id for c in cards).encode()).hexdigest()[:16]
+    # A partial batch is imported by BI, then the next daily run picks up the remainder.
+    return _save_preparation_result(ev, f"daily:{ev.request_id}", ctx_version, revision, pipeline_version(), cards, [],
+                                    stop_reason[1] if stop_reason else None,
+                                    remaining_news=None if stop_reason else len(missing) - len(batch))
+
+
+def _prepare(ev: AiPreparationRequested) -> tuple[dict, dict | None]:
     if (prev := store.response(ev.request_id)) is not None:
         return prev, store.result(prev["result"]["result_id"]) if prev.get("result") else None
     if (ev.context.get("ml_context") or {}).get("excluded_from_ml"):
@@ -130,54 +214,48 @@ def prepare(ev: AiPreparationRequested) -> tuple[dict, dict | None]:
     uid = ev.company_id
     store.save_company(ev.company_id, co.get("external_id"), ev.context_version, data.raw_from_event(ev.context))
     company, ctx_version = data.context(uid)[0], data.context_version(uid)
+    if ev.selection.scheduled_for is not None:
+        return _prepare_daily_batch(ev, company, ctx_version, ev.selection.scheduled_for)
     p = store.profile(f"{ev.requested_by}:{uid}", ev.role)
     chosen, weak = _pick(ev.selection, uid, company, p)
     news_revision = f"n{len(chosen)}:" + hashlib.sha256("|".join(a.event_id for _, a in chosen).encode()).hexdigest()[:16]
     pv = pipeline_version()
     key = hashlib.sha256("|".join(map(str, (uid, ev.role, ctx_version, ev.selection.lookback_hours, ev.selection.max_news,
                                                  news_revision, pv, p.min_level, sorted(p.muted_templates)))).encode()).hexdigest()
-    with _key_locks_guard:
-        lock = _key_locks.setdefault(key, threading.Lock())
-    with lock:                                    # одинаковое смысловое задание не генерируется параллельно
-        res = store.result_by_key(key)
-        if res is not None and any(
-            (current := store.card(card_id)) is None or current.version != version or _retry_rules_card(current)
-            for card_id, version in res.get("card_versions", {}).items()
-        ):
-            res = None
-        if res is None:
-            cards, reason = [], None
-            for m, a in chosen:
-                old = store.card(f"card_{a.event_id}_{uid}")
-                if old and old.context_version == ctx_version and not _retry_rules_card(old):
-                    cards.append(old)
-                    continue
-                if not _budget_left():
-                    reason = "дневной бюджет LLM исчерпан — построены не все карточки"
-                    break
-                try:
-                    card = pl.build_card(a, uid, instruction=old.instruction if old else None, prev=old)
-                except llm.LLMError as e:          # обрыв провайдера или replay без ключа: отдаём то, что уже есть
-                    reason = f"модель недоступна — построены не все карточки ({str(e)[:120]})"
-                    break
-                store.save_card(card, a.published_at)
-                cards.append(card)
-            if chosen and not cards:
-                out = _finished(ev, error={"code": "BUDGET_EXHAUSTED", "retryable": True,
-                                           "message": "Дневной бюджет LLM исчерпан, карточки не построены"})
-                store.save_response(ev.request_id, out)
-                return out, None
-            if not chosen:
-                reason = f"за {ev.selection.lookback_hours} ч нет новостей, связанных с компанией (порог связи {config.MIN_MATCH_SCORE})"
-            for c in cards:                       # роль известна из события — надстройка сразу, к первому показу
-                if roles.get(c, p) is None:
-                    roles.build(c, p)
-            res = {"result_id": str(uuid.uuid4()), "generated_at": datetime.now(timezone.utc).isoformat(),
-                   "company_id": uid, "role": ev.role, "context_version": ev.context_version, "ml_context_version": ctx_version,
-                   "selection": ev.selection.model_dump(), "news_revision": news_revision, "pipeline_version": pv,
-                   "card_ids": [c.card_id for c in cards], "card_versions": {c.card_id: c.version for c in cards},
-                   "skipped": weak, "reason": reason}
-            store.save_result(res["result_id"], key, res)
+    res = store.result_by_key(key)
+    if res is not None and any(
+        (current := store.card(card_id)) is None or current.version != version or _retry_rules_card(current)
+        for card_id, version in res.get("card_versions", {}).items()
+    ):
+        res = None
+    if res is None:
+        cards, reason = [], None
+        for m, a in chosen:
+            old = store.card(f"card_{a.event_id}_{uid}")
+            if old and old.context_version == ctx_version and not _retry_rules_card(old):
+                cards.append(old)
+                continue
+            if not _budget_left():
+                reason = "дневной бюджет LLM исчерпан — построены не все карточки"
+                break
+            try:
+                card = pl.build_card(a, uid, instruction=old.instruction if old else None, prev=old)
+            except llm.LLMError as e:          # обрыв провайдера или replay без ключа: отдаём то, что уже есть
+                reason = f"модель недоступна — построены не все карточки ({str(e)[:120]})"
+                break
+            store.save_card(card, a.published_at)
+            cards.append(card)
+        if chosen and not cards:
+            out = _finished(ev, error={"code": "BUDGET_EXHAUSTED", "retryable": True,
+                                       "message": "Дневной бюджет LLM исчерпан, карточки не построены"})
+            store.save_response(ev.request_id, out)
+            return out, None
+        if not chosen:
+            reason = f"за {ev.selection.lookback_hours} ч нет новостей, связанных с компанией (порог связи {config.MIN_MATCH_SCORE})"
+        for c in cards:                       # роль известна из события — надстройка сразу, к первому показу
+            if roles.get(c, p) is None:
+                roles.build(c, p)
+        return _save_preparation_result(ev, key, ctx_version, news_revision, pv, cards, weak, reason)
     out = _finished(ev, result={k: res[k] for k in ("result_id", "news_revision", "pipeline_version", "generated_at")})
     store.save_response(ev.request_id, out)
     return out, res
@@ -189,6 +267,7 @@ def render_result(res: dict, user_id: str | None = None) -> dict:
     views = sorted((v for i in res["card_ids"] if (c := _result_card(res, i)) and (v := view(c, p))), key=lambda v: -v.rank)
     return {**{k: res[k] for k in ("result_id", "company_id", "role", "context_version", "news_revision",
                                    "pipeline_version", "generated_at", "reason", "selection")},
+            **({"generated_card_count": len(res["card_ids"])} if res["selection"].get("scheduled_for") else {}),
             "profile": {"id": p.profile_id, "version": p.version, "preset": p.role},
             "highlights": [highlight(v, p, i) for i, v in enumerate(views, 1)], "disclaimer": config.DISCLAIMER}
 

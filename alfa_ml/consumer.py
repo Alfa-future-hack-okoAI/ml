@@ -25,6 +25,7 @@ async def run():
     tasks = [_loop("news", _news_topology)]
     if config.ACCOUNT_RABBITMQ_ENABLED:
         tasks.append(_loop("account", _account_topology))
+        tasks.append(_loop("account-daily", _daily_account_topology))
     await asyncio.gather(*tasks)
 
 
@@ -92,6 +93,18 @@ async def _account_topology(ch):
     await results.bind(x, routing_key=config.ACCOUNT_KEY_FAILED)
     await requests.consume(partial(_prep, exchange=x))
     log.info("слушаю %s", config.ACCOUNT_REQUESTS_QUEUE)
+
+
+async def _daily_account_topology(ch):
+    await ch.declare_exchange(config.ACCOUNT_DLX, aio_pika.ExchangeType.TOPIC, durable=True)
+    daily = await ch.declare_exchange(config.ACCOUNT_DAILY_EXCHANGE, aio_pika.ExchangeType.DIRECT, durable=True)
+    results = await ch.declare_exchange(config.ACCOUNT_EXCHANGE, aio_pika.ExchangeType.DIRECT, durable=True)
+    requests = await ch.declare_queue(config.ACCOUNT_DAILY_QUEUE, durable=True, arguments={
+        "x-queue-type": "quorum", "x-dead-letter-exchange": config.ACCOUNT_DLX, "x-delivery-limit": 20,
+    })
+    await requests.bind(daily, routing_key=config.ACCOUNT_KEY_REQUESTED)
+    await requests.consume(partial(_prep, exchange=results))
+    log.info("слушаю %s", config.ACCOUNT_DAILY_QUEUE)
 
 
 async def _prep(msg: aio_pika.IncomingMessage, exchange):

@@ -52,6 +52,19 @@
           "format": "date-time",
           "title": "Generated At",
           "type": "string"
+        },
+        "remaining_news": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Remaining News"
         }
       },
       "required": [

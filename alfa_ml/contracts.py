@@ -9,7 +9,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import AwareDatetime, BaseModel, Field
 
 SCHEMA_VERSION = "0.1"
 
@@ -217,6 +217,7 @@ class ProfileView(BaseModel):
 class Selection(BaseModel):
     lookback_hours: int = 168
     max_news: int = 5
+    scheduled_for: AwareDatetime | None = None
 
 
 class AiPreparationRequested(BaseModel):

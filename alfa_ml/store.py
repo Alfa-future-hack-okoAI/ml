@@ -16,6 +16,7 @@ create table if not exists events (event_id text primary key, news_id text, stat
 create table if not exists articles (news_id text primary key, importance int, published_at text, json text);
 create table if not exists cards (card_id text primary key, event_id text, company_id text, score real,
                                   status text, published_at text, json text);
+create index if not exists cards_by_company_event on cards (company_id, event_id);
 create table if not exists profiles (profile_id text, version int, json text, ts text, primary key (profile_id, version));
 create table if not exists card_history (card_id text, version int, json text, ts text, primary key (card_id, version));
 create table if not exists companies (company_id text primary key, external_id text, context_version text, json text, ts text);
@@ -73,11 +74,16 @@ def article(news_id: str) -> ProcessedArticle | None:
     return ProcessedArticle.model_validate_json(row[0]) if row else None
 
 
-def articles(since_hours: int = 72, min_importance: int = 3) -> list[ProcessedArticle]:
-    since = (clock() - timedelta(hours=since_hours)).isoformat()
+def articles(since_hours: int = 72, min_importance: int = 3,
+             *, as_of: datetime | None = None) -> list[ProcessedArticle]:
+    since = ((as_of or clock()) - timedelta(hours=since_hours)).isoformat()
+    query = "select json from articles where published_at>=? and importance>=?"
+    params = [since, min_importance]
+    if as_of is not None:
+        query += " and published_at<=?"
+        params.append(as_of.isoformat())
     with _lock:
-        rows = _db.execute("select json from articles where published_at>=? and importance>=? order by published_at desc",
-                           (since, min_importance)).fetchall()
+        rows = _db.execute(query + " order by published_at desc", params).fetchall()
     return [ProcessedArticle.model_validate_json(r[0]) for r in rows]
 
 
@@ -90,9 +96,11 @@ def article_counts(windows: dict[str, int], as_of: datetime) -> dict[str, int]:
         }
 
 
-def save_card(c: Card, published_at: datetime | None):
+def save_card(c: Card, published_at: datetime | None, *, overwrite: bool = True) -> bool:
     with _lock:
         old = _db.execute("select json from cards where card_id=?", (c.card_id,)).fetchone()
+        if old and not overwrite:
+            return False
         if old:                                   # прежняя версия уходит в историю, не теряется
             o = Card.model_validate_json(old[0])
             _db.execute("insert or replace into card_history values (?,?,?,?)", (o.card_id, o.version, old[0], _now()))
@@ -100,6 +108,14 @@ def save_card(c: Card, published_at: datetime | None):
                     (c.card_id, c.event_id, c.company_id, c.score, c.status,
                      (published_at or c.created_at).isoformat(), c.model_dump_json()))
         _db.commit()
+        return True
+
+
+def covered_events(company_id: str, external_id: str | None) -> set[str]:
+    with _lock:
+        rows = _db.execute("select event_id from cards where company_id in (?, ?)",
+                           (company_id, external_id)).fetchall()
+    return {event_id for (event_id,) in rows}
 
 
 def card(card_id: str) -> Card | None:
