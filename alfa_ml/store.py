@@ -125,9 +125,18 @@ def cards(company_id: str, since_hours: int = 72) -> list[Card]:
                            "order by score desc", (*ids, since)).fetchall()
     out = {}
     for c in (Card.model_validate_json(r[0]) for r in rows):
-        if c.event_id not in out or c.created_at > out[c.event_id].created_at:
+        previous = out.get(c.event_id)
+        if previous is None or _feed_card_order(c, company_id) > _feed_card_order(previous, company_id):
             out[c.event_id] = c
     return sorted(out.values(), key=lambda c: -c.score)
+
+
+def _feed_card_order(card: Card, company_id: str) -> tuple[bool, datetime]:
+    # In replay, automatic preparation under an Account UUID must not hide
+    # the existing analysis when the display uses the company's dataset ID.
+    prepared_by_rules = (config.LLM_MODE == "replay" and card.company_id != company_id
+                         and card.generated_by == "rules")
+    return not prepared_by_rules, card.created_at
 
 
 # ── профили: пресеты ролей из profiles/*.yaml + правки пользователя версиями ──

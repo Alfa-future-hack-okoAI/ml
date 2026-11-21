@@ -269,7 +269,7 @@ def build_card(a: ProcessedArticle, uid: str, instruction: str | None = None, pr
                        error=str(e)[:200])
                 break
             if (prev is not None and prev.generated_by == "llm" and instruction == prev.instruction
-                    and prev.context_version == data.context_version(uid)):
+                    and (uid.startswith("U_") or prev.context_version == data.context_version(uid))):
                 # Пересборка без нового уточнения (смена контекста, «отчёт за период», вход пользователя): карточка
                 # модели лучше карточки правил — остаётся она. Иначе после дедлайна каждый клик портил бы демо.
                 return prev

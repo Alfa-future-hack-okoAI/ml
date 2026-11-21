@@ -265,6 +265,26 @@ def test_regenerate_without_model_returns_summary(monkeypatch):
     assert r.status_code == 200 and {"counters", "highlights", "company"} <= set(r.json())
 
 
+def test_replay_keeps_existing_analysis_when_auto_preparation_uses_rules(monkeypatch):
+    from datetime import timedelta
+    from alfa_ml.contracts import Card
+
+    monkeypatch.setattr(config, "LLM_MODE", "replay")
+    now = store.clock()
+    company_id, external_id = str(uuid.uuid4()), "U_919191"
+    store.save_company(company_id, external_id, None, {})
+    archived = Card(card_id="replay-test-llm", event_id="replay-same-news", company_id=external_id,
+                    status="high_risk", level="high", score=0.8, what_happened=[], why_important=[],
+                    consequences=[], actions=[], bank_view=[], channels=[], factors=[], sources={},
+                    disclaimer="", trace=[], created_at=now - timedelta(minutes=1))
+    fallback = archived.model_copy(update={"card_id": "replay-test-rules", "company_id": company_id,
+                                          "generated_by": "rules", "created_at": now})
+    store.save_card(archived, now)
+    store.save_card(fallback, now)
+    assert [card.card_id for card in store.cards(external_id)] == [archived.card_id]
+    assert [card.card_id for card in store.cards(company_id)] == [fallback.card_id]
+
+
 def test_feed_actions_hide_and_pin():
     """Меню новости: «скрыть» убирает её из ленты пользователя, «вернуть» — возвращает; у другого пользователя без изменений."""
     from fastapi.testclient import TestClient
