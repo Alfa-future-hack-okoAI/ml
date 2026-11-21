@@ -214,6 +214,9 @@ def _prepare(ev: AiPreparationRequested) -> tuple[dict, dict | None]:
     uid = ev.company_id
     store.save_company(ev.company_id, co.get("external_id"), ev.context_version, data.raw_from_event(ev.context))
     company, ctx_version = data.context(uid)[0], data.context_version(uid)
+    if ev.selection.refresh_only:
+        return _save_preparation_result(ev, f"daily:{ev.request_id}", ctx_version, "n0", pipeline_version(),
+                                        [], [], None, remaining_news=0)
     if ev.selection.scheduled_for is not None:
         return _prepare_daily_batch(ev, company, ctx_version, ev.selection.scheduled_for)
     p = store.profile(f"{ev.requested_by}:{uid}", ev.role)
@@ -438,12 +441,14 @@ def _one_per_story(vs: list[ProfileView]) -> list[ProfileView]:
     return out
 
 
-def summary(company_id: str, p: Profile, period: str = "24h", include_period_totals: bool = False) -> dict:
+def summary(company_id: str, p: Profile, period: str = "24h", include_period_totals: bool = False,
+            *, prepare_role_views: bool = True) -> dict:
     hours = PERIOD_HOURS.get(period, 24)
     as_of = store.clock()
     totals = store.article_counts(PERIOD_HOURS if include_period_totals else {period: hours}, as_of)
     vs = _one_per_story(feed_views(company_id, p, hours))
-    roles.prepare_async([v.card for v in vs[:10]], p)     # недостающие надстройки роли — в фоне, к следующей загрузке
+    if prepare_role_views:
+        roles.prepare_async([v.card for v in vs[:10]], p)     # недостающие надстройки роли — в фоне, к следующей загрузке
     f = data.context(company_id)[0]
     return {
         "calculatedAt": datetime.now(timezone.utc).isoformat(),

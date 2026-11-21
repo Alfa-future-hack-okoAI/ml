@@ -130,8 +130,9 @@ def feed(company_id: str, role: str = "CEO", user_id: str | None = None, profile
 
 @app.get("/v1/summary", summary="Сводка: счётчики и карточки «самое важное» (форма GET /api/news/summary)")
 def summary(company_id: str, role: str = "CEO", user_id: str | None = None, profile_id: str | None = None,
-            period: str = "24h", include_period_totals: bool = False):
-    return service.summary(company_id, _profile(profile_id, role, company_id, user_id), period, include_period_totals)
+            period: str = "24h", include_period_totals: bool = False, prepare_role_views: bool = True):
+    return service.summary(company_id, _profile(profile_id, role, company_id, user_id), period,
+                           include_period_totals, prepare_role_views=prepare_role_views)
 
 
 @app.get("/v1/cards/{card_id}", summary="Полная карточка: утверждения, источники до строки, каналы, трассировка")

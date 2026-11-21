@@ -190,6 +190,17 @@ def test_scheduled_preparation_drains_more_than_five_and_keeps_existing_cards(mo
         return card_for(article.event_id, uid)
 
     monkeypatch.setattr(pipeline, "build_card", build)
+    refresh_id = str(uuid.uuid4())
+    refresh = AiPreparationRequested(**{**EVENT, "company_id": company, "context": original,
+        "event_id": refresh_id, "request_id": refresh_id,
+        "selection": {"scheduled_for": now, "refresh_only": True}})
+    refresh_body, refresh_result = service.prepare(refresh)
+    jsonschema.validate(refresh_body, FINISHED_SCHEMA)
+    assert refresh_result["card_ids"] == []
+    assert service.render_result(refresh_result)["generated_card_count"] == 0
+    assert service.prepare(refresh)[0] == refresh_body
+    assert built == []
+
     for batch in range(21):
         request_id = str(uuid.uuid4())
         request = AiPreparationRequested(**{**EVENT, "company_id": company, "context": original,

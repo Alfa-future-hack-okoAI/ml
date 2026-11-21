@@ -218,6 +218,7 @@ class Selection(BaseModel):
     lookback_hours: int = 168
     max_news: int = 5
     scheduled_for: AwareDatetime | None = None
+    refresh_only: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 class AiPreparationRequested(BaseModel):
