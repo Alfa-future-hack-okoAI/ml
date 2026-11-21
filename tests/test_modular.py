@@ -205,6 +205,19 @@ def test_scheduled_preparation_drains_more_than_five_and_keeps_existing_cards(mo
     assert store.card(legacy.card_id) == legacy
 
 
+def test_company_cards_keep_snapshot_order_when_scores_tie():
+    company = str(uuid.uuid4())
+    now = store.clock()
+    events = ["tie-z", "tie-a"]
+    for event in events:
+        card = pipeline.Card(card_id=f"card_{event}_{company}", event_id=event, company_id=company,
+                             status="high_risk", level="medium", score=0.7, what_happened=[], why_important=[],
+                             consequences=[], actions=[], bank_view=[], channels=[], factors=[], sources={},
+                             disclaimer="", trace=[], created_at=now)
+        store.save_card(card, now)
+    assert [card.event_id for card in store.cards(company)] == events
+
+
 def test_feed_labels_company_news():
     uid = data.demo_companies()[0]
     a = ProcessedArticle(news_id="n-feed", event_id="n-feed", title="Ставка сохранена", url=None,

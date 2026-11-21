@@ -138,7 +138,7 @@ def cards(company_id: str, since_hours: int = 72) -> list[Card]:
         ids = [company_id] + [r[0] for r in _db.execute(
             "select distinct company_id from companies where external_id=? and company_id<>?", (company_id, company_id))]
         rows = _db.execute(f"select json from cards where company_id in ({','.join('?' * len(ids))}) and published_at>=? "
-                           "order by score desc", (*ids, since)).fetchall()
+                           "order by score desc, rowid", (*ids, since)).fetchall()
     out = {}
     for c in (Card.model_validate_json(r[0]) for r in rows):
         previous = out.get(c.event_id)
