@@ -268,7 +268,8 @@ def build_card(a: ProcessedArticle, uid: str, instruction: str | None = None, pr
                 tr.add("draft_card", t0, f"попытка {attempt}: модель недоступна — остаётся попытка 1", status="error",
                        error=str(e)[:200])
                 break
-            if prev is not None and prev.generated_by == "llm" and instruction == prev.instruction:
+            if (prev is not None and prev.generated_by == "llm" and instruction == prev.instruction
+                    and prev.context_version == data.context_version(uid)):
                 # Пересборка без нового уточнения (смена контекста, «отчёт за период», вход пользователя): карточка
                 # модели лучше карточки правил — остаётся она. Иначе после дедлайна каждый клик портил бы демо.
                 return prev
@@ -426,6 +427,7 @@ def _rules_card(a, uid, m, chans, bank, store, rows, prev, instruction, tr) -> C
     bank_view = [Claim(text=s.text, kind="bank", source_ids=[s.id], quote=s.text, verified=True) for s in bank[:2]]
     top = max(chans, key=lambda c: LEVELS[c.level], default=None)
     used = {i for c in fact + why + bank_view for i in c.source_ids} | {i for ch in chans for i in ch.source_ids}
+    used.update(i for factor in m.factors for i in factor.source_ids)
     tr.add("rules_card", t0, f"без LLM: фактов {len(fact)}, каналов {len(chans)}, фрагментов банка {len(bank_view)}")
     return Card(card_id=f"card_{a.event_id}_{uid}", version=(prev.version + 1) if prev else 1, event_id=a.event_id,
                 company_id=uid, context_version=data.context_version(uid), instruction=instruction,

@@ -101,7 +101,7 @@ def test_prepare_answers_by_account_contract(monkeypatch):
                           level="medium", score=0.6, what_happened=[], why_important=[], consequences=[], actions=[],
                           bank_view=[], channels=pipeline.channels(art, uid, data.context(uid)[0]), factors=[], sources={},
                           company_features=data.context(uid)[2], disclaimer="", trace=[], created_at=datetime.now(timezone.utc),
-                          context_version=data.context_version(uid))
+                          context_version=data.context_version(uid), version=prev.version + 1 if prev else 1)
         built.append(c.card_id)
         return c
     monkeypatch.setattr(pipeline, "build_card", fake_build)
@@ -123,6 +123,7 @@ def test_prepare_answers_by_account_contract(monkeypatch):
     ev3 = {**EVENT, "event_id": str(uuid.uuid4()), "request_id": str(uuid.uuid4())}
     body3, _ = service.prepare(AiPreparationRequested(**ev3))          # пользователь уточнил данные — новый результат
     assert body3["result"]["result_id"] != body["result"]["result_id"] and len(built) == 2
+    assert service.render_result(res, EVENT["requested_by"])["highlights"][0]["version"] == 1
     assert "пик весной и летом" in data.context(UID)[1][f"user:{UID}:seasonality"].text   # код → подпись
     # BI: по UUID — только карточки UUID; product: по U_* — и карточка подготовки этого UUID
     assert {c.company_id for c in store.cards(UID, 24 * 30)} == {UID}
@@ -250,6 +251,7 @@ def test_rules_card_without_llm(monkeypatch):
     card = pipeline.build_card(a, data.demo_companies()[0])
     assert card.generated_by == "rules" and card.what_happened and all(c.verified for c in card.what_happened + card.bank_view)
     assert card.consequences and card.actions and any(t.step == "rules_card" for t in card.trace)
+    assert all(source in card.sources for factor in card.factors for source in factor.source_ids)
 
 
 def test_regenerate_without_model_returns_summary(monkeypatch):

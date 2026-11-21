@@ -81,6 +81,15 @@ def articles(since_hours: int = 72, min_importance: int = 3) -> list[ProcessedAr
     return [ProcessedArticle.model_validate_json(r[0]) for r in rows]
 
 
+def article_counts(windows: dict[str, int], as_of: datetime) -> dict[str, int]:
+    with _lock:
+        return {
+            period: _db.execute("select count(*) from articles where published_at>=? and importance>=1",
+                                ((as_of - timedelta(hours=hours)).isoformat(),)).fetchone()[0]
+            for period, hours in windows.items()
+        }
+
+
 def save_card(c: Card, published_at: datetime | None):
     with _lock:
         old = _db.execute("select json from cards where card_id=?", (c.card_id,)).fetchone()

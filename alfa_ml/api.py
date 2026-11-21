@@ -121,14 +121,17 @@ def get_news(news_id: str):
                      "status=not_analyzed — новость подходит компании, но карточку ещё не строили; cardId=null. "
                      "Полная карточка — GET /v1/cards/{cardId}.")
 def feed(company_id: str, role: str = "CEO", user_id: str | None = None, profile_id: str | None = None, period: str = "24h",
-         scope: str = "company", status: str = "all", sort_by: str = "rank", collapse: bool = True):
+         scope: str = "company", status: str = "all", sort_by: str = "rank", collapse: bool = True,
+         include_story: bool = False):
     # без _cid: на UUID (BI) — только карточки этого UUID, на U_* (product) — и его UUID (store.cards)
-    return service.feed(company_id, _profile(profile_id, role, company_id, user_id), period, scope, status, sort_by, collapse)
+    return service.feed(company_id, _profile(profile_id, role, company_id, user_id), period, scope, status, sort_by,
+                        collapse, include_story)
 
 
 @app.get("/v1/summary", summary="Сводка: счётчики и карточки «самое важное» (форма GET /api/news/summary)")
-def summary(company_id: str, role: str = "CEO", user_id: str | None = None, profile_id: str | None = None, period: str = "24h"):
-    return service.summary(company_id, _profile(profile_id, role, company_id, user_id), period)
+def summary(company_id: str, role: str = "CEO", user_id: str | None = None, profile_id: str | None = None,
+            period: str = "24h", include_period_totals: bool = False):
+    return service.summary(company_id, _profile(profile_id, role, company_id, user_id), period, include_period_totals)
 
 
 @app.get("/v1/cards/{card_id}", summary="Полная карточка: утверждения, источники до строки, каналы, трассировка")
@@ -217,7 +220,7 @@ def _context_card(m: ChatIn, cid: str) -> str | None:
 
 @app.post("/v1/chat", summary="Чат: вопрос с цитатами, изменение профиля, данных компании, карточки, шаблонов (форма POST /api/ai/chat)")
 def chat(m: ChatIn):
-    cid = _cid(m.companyId)
+    cid = m.companyId
     card_id = _context_card(m, cid)
     m = m.model_copy(update={"companyId": cid})
     key = (m.profileId, m.role, m.companyId, m.userId, m.message, card_id)
@@ -269,7 +272,7 @@ class FeedActionIn(BaseModel):
           description="Меняет профиль показа «<userId>:<companyId>» (как PATCH /v1/profiles); скрытая новость пропадает из ленты, "
                       "отмеченная — поднимается наверх.")
 def front_feed_action(m: FeedActionIn):
-    p, done = service.apply_ops(_profile(None, m.role, _cid(m.companyId), m.userId), [{"op": m.action, "event_id": m.eventId}])
+    p, done = service.apply_ops(_profile(None, m.role, m.companyId, m.userId), [{"op": m.action, "event_id": m.eventId}])
     return {"profileVersion": p.version, "applied": done}
 
 

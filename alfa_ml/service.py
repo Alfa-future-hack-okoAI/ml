@@ -65,7 +65,7 @@ def pipeline_version() -> str:
     return f"ml-{PIPELINE_CODE_VERSION}+{h.hexdigest()[:12]}"
 
 
-PIPELINE_CODE_VERSION = "0.3"
+PIPELINE_CODE_VERSION = "0.4"
 
 
 def _finished(ev: AiPreparationRequested, result: dict | None = None, error: dict | None = None) -> dict:
@@ -135,6 +135,11 @@ def prepare(ev: AiPreparationRequested) -> tuple[dict, dict | None]:
         lock = _key_locks.setdefault(key, threading.Lock())
     with lock:                                    # одинаковое смысловое задание не генерируется параллельно
         res = store.result_by_key(key)
+        if res is not None and any(
+            (current := store.card(card_id)) is None or current.version != version
+            for card_id, version in res.get("card_versions", {}).items()
+        ):
+            res = None
         if res is None:
             cards, reason = [], None
             for m, a in chosen:
@@ -165,7 +170,8 @@ def prepare(ev: AiPreparationRequested) -> tuple[dict, dict | None]:
             res = {"result_id": str(uuid.uuid4()), "generated_at": datetime.now(timezone.utc).isoformat(),
                    "company_id": uid, "role": ev.role, "context_version": ev.context_version, "ml_context_version": ctx_version,
                    "selection": ev.selection.model_dump(), "news_revision": news_revision, "pipeline_version": pv,
-                   "card_ids": [c.card_id for c in cards], "skipped": weak, "reason": reason}
+                   "card_ids": [c.card_id for c in cards], "card_versions": {c.card_id: c.version for c in cards},
+                   "skipped": weak, "reason": reason}
             store.save_result(res["result_id"], key, res)
     out = _finished(ev, result={k: res[k] for k in ("result_id", "news_revision", "pipeline_version", "generated_at")})
     store.save_response(ev.request_id, out)
@@ -175,11 +181,21 @@ def prepare(ev: AiPreparationRequested) -> tuple[dict, dict | None]:
 def render_result(res: dict, user_id: str | None = None) -> dict:
     """Результат для экрана: карточки в форме highlights[] под профиль пользователя (его веса и порядок блоков)."""
     p = store.profile(f"{user_id}:{res['company_id']}" if user_id else f"{res['company_id']}:{res['role']}", res["role"])
-    views = sorted((v for i in res["card_ids"] if (c := store.card(i)) and (v := view(c, p))), key=lambda v: -v.rank)
+    views = sorted((v for i in res["card_ids"] if (c := _result_card(res, i)) and (v := view(c, p))), key=lambda v: -v.rank)
     return {**{k: res[k] for k in ("result_id", "company_id", "role", "context_version", "news_revision",
                                    "pipeline_version", "generated_at", "reason", "selection")},
             "profile": {"id": p.profile_id, "version": p.version, "preset": p.role},
             "highlights": [highlight(v, p, i) for i, v in enumerate(views, 1)], "disclaimer": config.DISCLAIMER}
+
+
+def _result_card(result: dict, card_id: str) -> Card | None:
+    version = result.get("card_versions", {}).get(card_id)
+    context = result.get("ml_context_version") or result["context_version"]
+    current = store.card(card_id)
+    if current and current.context_version == context and (version is None or current.version == version):
+        return current
+    return next((card for card in reversed(store.card_history(card_id))
+                 if card.context_version == context and (version is None or card.version == version)), None)
 
 
 # ── лента профиля: одна карточка события × компании, подача — по профилю ────
@@ -338,20 +354,24 @@ def _one_per_story(vs: list[ProfileView]) -> list[ProfileView]:
     return out
 
 
-def summary(company_id: str, p: Profile, period: str = "24h") -> dict:
+def summary(company_id: str, p: Profile, period: str = "24h", include_period_totals: bool = False) -> dict:
     hours = PERIOD_HOURS.get(period, 24)
+    as_of = store.clock()
+    totals = store.article_counts(PERIOD_HOURS if include_period_totals else {period: hours}, as_of)
     vs = _one_per_story(feed_views(company_id, p, hours))
     roles.prepare_async([v.card for v in vs[:10]], p)     # недостающие надстройки роли — в фоне, к следующей загрузке
     f = data.context(company_id)[0]
     return {
         "calculatedAt": datetime.now(timezone.utc).isoformat(),
+        "asOf": as_of.isoformat() if config.LLM_MODE == "replay" or config.AS_OF else None,
         "profile": {"id": p.profile_id, "version": p.version, "role": p.role},
         "company": {"id": company_id, "name": f.get("company_name") or company_id, "description": f.get("okved_name"), "okved": f"{f.get('okved_code')} {f.get('okved_name') or ''}".strip(),
                     "tags": [data.SECTION_NAMES.get(f.get("okved_section"), ""), f.get("region") or ""]
                             + (["ВЭД: " + ", ".join(f["fts_countries"])] if f.get("fts_countries") else [])},
         "counters": {"highRisks": sum(v.card.status == "high_risk" for v in vs),
                      "opportunities": sum(v.card.status == "opportunity" for v in vs),
-                     "totalEvents": len(store.articles(hours, 1))},
+                     "totalEvents": totals.get(period, totals.get("24h", 0))},
+        **({"totalEventsByPeriod": totals} if include_period_totals else {}),
         "highlights": [highlight(v, p, i) for i, v in enumerate(vs[:10], 1)],
     }
 
@@ -385,7 +405,7 @@ STATUS_LABELS = {"high_risk": "Высокий риск", "opportunity": "Воз�
 
 
 def feed(company_id: str, p: Profile, period: str = "24h", scope: str = "company", status: str = "all",
-         sort_by: str = "rank", collapse: bool = True) -> list[dict]:
+         sort_by: str = "rank", collapse: bool = True, include_story: bool = False) -> list[dict]:
     """Лента новостей с меткой для компании.
 
     scope=company — новости, связанные с компанией (балл связи ≥ MIN_MATCH_SCORE или уже есть карточка);
@@ -399,7 +419,7 @@ def feed(company_id: str, p: Profile, period: str = "24h", scope: str = "company
     company = data.context(company_id)[0] if scope == "company" else None
     out = []
     arts = store.articles(hours, 1)
-    story = stories.group(arts) if collapse else {}
+    story = stories.group(arts) if collapse or include_story else {}
     for a in arts:
         if a.event_id in p.hidden_events:             # пользователь скрыл новость из ленты («Скрыть из ленты»)
             continue
@@ -457,6 +477,7 @@ def company_view(company_id: str) -> dict:
     _, src, rows = data.context(company_id)
     r = data.raw(company_id)
     return {"company_id": company_id, "origin": r.get("_origin"), "context_version": r.get("_context_version"),
+            "effective_context_version": data.context_version(company_id),
             "features": [x.model_dump() for x in rows], "sources": src,
             "raw": {k: v for k, v in r.items() if not k.startswith("_")}, "overrides": store.override_history(company_id)}
 
