@@ -192,11 +192,8 @@ def test_scheduled_preparation_drains_more_than_five_and_keeps_existing_cards(mo
     request.addfinalizer(db.close)
     now = datetime(2030, 1, 2, 3, tzinfo=timezone.utc)
     company = str(uuid.uuid4())
-    role = "собственник бизнеса"
     original = deepcopy(EVENT["context"])
     original["company"]["external_id"] = "U_919192"
-    profile = store.profile(f"{EVENT['requested_by']}:{company}", role)
-    store.save_profile(profile.model_copy(update={"muted_templates": ["fx_trade"]}))
     accepted = []
     for index in range(103):
         article = _art(f"daily-{index:03}", f"Тестовая новость {index}", 0, "key_rate", {"rate_new": index})
@@ -204,14 +201,6 @@ def test_scheduled_preparation_drains_more_than_five_and_keeps_existing_cards(mo
         accepted.append(article.event_id)
     future = _art("daily-future", "Дата позже утреннего запуска", 0, "key_rate", {})
     store.save_article(future.model_copy(update={"published_at": datetime(2030, 1, 2, 4, tzinfo=timezone.utc)}))
-    excluded = [
-        _art("daily-low", "Уровень ниже порога собственника", 0, "generic", {}),
-        _art("daily-muted", "Тема отключена в профиле", 0, "fx_trade", {}),
-        _art("daily-triage", "Общая значимость ниже порога", 0, "key_rate", {})
-        .model_copy(update={"importance": 2}),
-    ]
-    for article in excluded:
-        store.save_article(article.model_copy(update={"published_at": now}))
 
     def card_for(article_id, company_id, *, version=1):
         return pipeline.Card(card_id=f"card_{article_id}_{company_id}", event_id=article_id, company_id=company_id,
@@ -226,10 +215,6 @@ def test_scheduled_preparation_drains_more_than_five_and_keeps_existing_cards(mo
     store.save_card(legacy, now)
     monkeypatch.setattr(config, "LLM_MODE", "live")
     monkeypatch.setattr(pipeline, "match", lambda *args: SimpleNamespace(score=0.9))
-    monkeypatch.setattr(pipeline, "channels", lambda article, *_: [
-        SimpleNamespace(level="low" if article.event_id == "daily-low" else "medium",
-                        template_id=article.templates[0].template_id)
-    ])
     monkeypatch.setattr(service.stories, "group", lambda articles: {
         accepted[2]: {"story_id": accepted[1]},
         accepted[1]: {"story_id": accepted[1]},
@@ -242,7 +227,7 @@ def test_scheduled_preparation_drains_more_than_five_and_keeps_existing_cards(mo
 
     monkeypatch.setattr(pipeline, "build_card", build)
     refresh_id = str(uuid.uuid4())
-    refresh = AiPreparationRequested(**{**EVENT, "company_id": company, "context": original, "role": role,
+    refresh = AiPreparationRequested(**{**EVENT, "company_id": company, "context": original,
         "event_id": refresh_id, "request_id": refresh_id,
         "selection": {"scheduled_for": now, "refresh_only": True}})
     refresh_body, refresh_result = service.prepare(refresh)
@@ -254,7 +239,7 @@ def test_scheduled_preparation_drains_more_than_five_and_keeps_existing_cards(mo
 
     for batch in range(21):
         request_id = str(uuid.uuid4())
-        request = AiPreparationRequested(**{**EVENT, "company_id": company, "context": original, "role": role,
+        request = AiPreparationRequested(**{**EVENT, "company_id": company, "context": original,
             "event_id": request_id, "request_id": request_id,
             "selection": {"lookback_hours": 168, "max_news": 5, "scheduled_for": now}})
         body, result = service.prepare(request)

@@ -17,7 +17,7 @@ import yaml
 from alfa_ml import config, data, features, llm, roles, sources, stories, store
 from alfa_ml import pipeline as pl
 from alfa_ml import templates as tpl
-from alfa_ml.contracts import AiPreparationRequested, Card, CollectedNews, ProcessedArticle, Profile, ProfileView, Selection
+from alfa_ml.contracts import AiPreparationRequested, Card, CollectedNews, Profile, ProfileView, Selection
 
 log = logging.getLogger("alfa_ml")
 LEVELS = {"low": 1, "medium": 2, "high": 3}
@@ -37,7 +37,7 @@ _daily_corpus_lock = threading.Lock()
 @lru_cache(maxsize=2)
 def _daily_corpus(lookback_hours: int, scheduled_for: datetime, article_revision: int, story_keys: tuple):
     """A shared view of the news window, invalidated by article writes or changes to story keys."""
-    articles = store.articles(lookback_hours, pl.TRIAGE_MIN, as_of=scheduled_for)
+    articles = store.articles(lookback_hours, 1, as_of=scheduled_for)
     return articles, stories.group(articles)
 
 
@@ -108,13 +108,6 @@ def _save_preparation_result(ev: AiPreparationRequested, key: str, ctx_version: 
     return response, result
 
 
-def _profile_accepts(article: ProcessedArticle, uid: str, company: dict, profile: Profile) -> bool:
-    channels = pl.channels(article, uid, company)
-    level = max((LEVELS[channel.level] for channel in channels), default=1)
-    template_ids = {channel.template_id for channel in channels} or {hit.template_id for hit in article.templates}
-    return level >= LEVELS[profile.min_level] and not template_ids <= set(profile.muted_templates)
-
-
 def _pick(sel: Selection, uid: str, company: dict, p: Profile) -> tuple[list, list]:
     """Отбор новостей: окно lookback_hours по дате публикации, связь ≥ MIN_MATCH_SCORE, не больше max_news.
     Уровень и тему карточки правила шаблонов дают без LLM — новости, которые профиль скроет (ниже min_level,
@@ -134,7 +127,10 @@ def _pick(sel: Selection, uid: str, company: dict, p: Profile) -> tuple[list, li
             skipped.append({"event_id": a.event_id, "score": m.score,
                             "reason": f"то же событие, что «{taken[sid]}»: {story[a.news_id]['why'] or 'один сюжет'}"})
             continue
-        if not _profile_accepts(a, uid, company, p):
+        chans = pl.channels(a, uid, company)
+        level = max((LEVELS[c.level] for c in chans), default=1)
+        tids = {c.template_id for c in chans} or {h.template_id for h in a.templates}
+        if level < LEVELS[p.min_level] or tids <= set(p.muted_templates):
             skipped.append({"event_id": a.event_id, "score": m.score, "reason": "профиль роли скрыл бы карточку"})
             continue
         chosen.append((m, a))
@@ -160,7 +156,6 @@ def prepare(ev: AiPreparationRequested) -> tuple[dict, dict | None]:
 def _prepare_daily_batch(ev: AiPreparationRequested, company: dict, ctx_version: str | None,
                          scheduled_for: datetime) -> tuple[dict, dict | None]:
     uid = ev.company_id
-    profile = store.profile(f"{ev.requested_by}:{uid}", ev.role)
     external_id = ev.context["company"].get("external_id")
     covered = store.covered_events(uid, external_id)
     story_keys = tuple(sorted((name, tuple(template.story_key or ())) for name, template in tpl.load_all().items()))
@@ -180,7 +175,7 @@ def _prepare_daily_batch(ev: AiPreparationRequested, company: dict, ctx_version:
         if match.score < config.MIN_MATCH_SCORE:
             break
         group = story_id(article)
-        if group not in taken and _profile_accepts(article, uid, company, profile):
+        if group not in taken:
             taken.add(group)
             missing.append(article)
 
