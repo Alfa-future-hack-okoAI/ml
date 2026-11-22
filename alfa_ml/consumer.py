@@ -10,6 +10,7 @@ Account-Service (vhost account): company.ai-preparation.requested.v1 → рез�
 import asyncio
 import json
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from functools import partial
 
@@ -22,21 +23,30 @@ log = logging.getLogger("alfa_ml.consumer")
 
 
 async def run():
-    tasks = [_loop("news", _news_topology)]
-    if config.ACCOUNT_RABBITMQ_ENABLED:
-        tasks.append(_loop("account", _account_topology))
-        tasks.append(_loop("account-daily", _daily_account_topology))
-    await asyncio.gather(*tasks)
+    if not config.ACCOUNT_RABBITMQ_ENABLED:
+        await _loop("news", _news_topology)
+        return
+    concurrency = config.ACCOUNT_DAILY_CONCURRENCY
+    daily_executor = ThreadPoolExecutor(max_workers=concurrency, thread_name_prefix="daily-cards")
+    try:
+        await asyncio.gather(
+            _loop("news", _news_topology),
+            _loop("account", _account_topology),
+            _loop("account-daily", partial(_daily_account_topology, executor=daily_executor),
+                  prefetch_count=concurrency),
+        )
+    finally:
+        daily_executor.shutdown(wait=False, cancel_futures=True)
 
 
-async def _loop(name: str, setup):
+async def _loop(name: str, setup, *, prefetch_count: int = 1):
     url = config.RABBITMQ_URL if name == "news" else config.ACCOUNT_RABBITMQ_URL
     while True:   # обрыв сети или перезапуск брокера — ждём и подключаемся снова; второй брокер при этом работает
         try:
             conn = await aio_pika.connect_robust(url)
             async with conn:
                 ch = await conn.channel(publisher_confirms=True)
-                await ch.set_qos(prefetch_count=1)
+                await ch.set_qos(prefetch_count=prefetch_count)
                 await setup(ch)
                 await asyncio.Future()
         except Exception as e:
@@ -95,7 +105,7 @@ async def _account_topology(ch):
     log.info("слушаю %s", config.ACCOUNT_REQUESTS_QUEUE)
 
 
-async def _daily_account_topology(ch):
+async def _daily_account_topology(ch, *, executor: ThreadPoolExecutor):
     await ch.declare_exchange(config.ACCOUNT_DLX, aio_pika.ExchangeType.TOPIC, durable=True)
     daily = await ch.declare_exchange(config.ACCOUNT_DAILY_EXCHANGE, aio_pika.ExchangeType.DIRECT, durable=True)
     results = await ch.declare_exchange(config.ACCOUNT_EXCHANGE, aio_pika.ExchangeType.DIRECT, durable=True)
@@ -103,11 +113,11 @@ async def _daily_account_topology(ch):
         "x-queue-type": "quorum", "x-dead-letter-exchange": config.ACCOUNT_DLX, "x-delivery-limit": 20,
     })
     await requests.bind(daily, routing_key=config.ACCOUNT_KEY_REQUESTED)
-    await requests.consume(partial(_prep, exchange=results))
+    await requests.consume(partial(_prep, exchange=results, executor=executor))
     log.info("слушаю %s", config.ACCOUNT_DAILY_QUEUE)
 
 
-async def _prep(msg: aio_pika.IncomingMessage, exchange):
+async def _prep(msg: aio_pika.IncomingMessage, exchange, executor: ThreadPoolExecutor | None = None):
     try:
         ev = AiPreparationRequested(**json.loads(msg.body))
     except Exception as e:
@@ -115,7 +125,7 @@ async def _prep(msg: aio_pika.IncomingMessage, exchange):
         await msg.reject(requeue=False)
         return
     try:
-        body, _ = await asyncio.to_thread(service.prepare, ev)
+        body, _ = await asyncio.get_running_loop().run_in_executor(executor, service.prepare, ev)
     except Exception as e:
         log.exception("ошибка подготовки %s", ev.request_id)
         body = service._finished(ev, error={"code": "ML_INTERNAL_ERROR", "message": f"{type(e).__name__}: {str(e)[:300]}",

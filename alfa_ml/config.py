@@ -66,6 +66,9 @@ RABBITMQ_OUT_QUEUE = os.environ.get("RABBITMQ_OUT_QUEUE", "news.article.processe
 # Подготовка по запросу Account-Service — ОТДЕЛЬНЫЙ брокер (vhost account). Имена и аргументы очередей — контракт
 # Account-Service: README_RABBITMQ.md, src/modules/ai_preparations/infrastructure/broker/{names,topology}.py.
 ACCOUNT_RABBITMQ_ENABLED = os.environ.get("ACCOUNT_RABBITMQ_ENABLED", "1") == "1"
+ACCOUNT_DAILY_CONCURRENCY = int(os.environ.get("AI_DAILY_PREPARATION_CONCURRENCY", "8"))
+if not 1 <= ACCOUNT_DAILY_CONCURRENCY <= 16:
+    raise ValueError("AI_DAILY_PREPARATION_CONCURRENCY must be between 1 and 16")
 ACCOUNT_RABBITMQ_URL = os.environ.get("ACCOUNT_RABBITMQ_URL", "amqp://account:demo-account-rabbit-password@localhost:25674/account")
 ACCOUNT_EXCHANGE = "account-service.ai"                    # direct
 ACCOUNT_DLX = "account-service.ai.failed"                  # topic, binding #

@@ -30,6 +30,7 @@ create table if not exists role_views (card_id text, version int, role text, jso
 create table if not exists feedback (card_id text, user_id text, useful int, reason text, ts text, primary key (card_id, user_id));
 """)
 _lock = threading.Lock()
+_article_revision = 0
 
 
 def _now():
@@ -62,10 +63,17 @@ def mark(event_id: str, news_id: str, status: str, error: str | None = None):
 
 
 def save_article(a: ProcessedArticle):
+    global _article_revision
     with _lock:
         _db.execute("insert or replace into articles values (?,?,?,?)",
                     (a.news_id, a.importance, a.published_at.isoformat() if a.published_at else _now(), a.model_dump_json()))
         _db.commit()
+        _article_revision += 1
+
+
+def article_revision() -> int:
+    with _lock:
+        return _article_revision
 
 
 def article(news_id: str) -> ProcessedArticle | None:

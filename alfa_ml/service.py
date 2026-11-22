@@ -9,6 +9,7 @@ import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+from functools import lru_cache
 from weakref import WeakValueDictionary
 
 import yaml
@@ -24,10 +25,20 @@ BUDGET_RUB = float(os.environ.get("LLM_BUDGET_RUB_PER_DAY", "300"))
 
 
 def _budget_left() -> bool:
-    if llm.spent_today() > BUDGET_RUB:
+    if BUDGET_RUB > 0 and llm.spent_today() > BUDGET_RUB:
         log.warning("дневной бюджет LLM %.0f ₽ исчерпан — карточки не строятся", BUDGET_RUB)
         return False
     return True
+
+
+_daily_corpus_lock = threading.Lock()
+
+
+@lru_cache(maxsize=2)
+def _daily_corpus(lookback_hours: int, scheduled_for: datetime, article_revision: int, story_keys: tuple):
+    """A shared view of the news window, invalidated by article writes or changes to story keys."""
+    articles = store.articles(lookback_hours, 1, as_of=scheduled_for)
+    return articles, stories.group(articles)
 
 
 # ── обработка новости: из очереди или ручной загрузки ───────────────────────
@@ -147,8 +158,10 @@ def _prepare_daily_batch(ev: AiPreparationRequested, company: dict, ctx_version:
     uid = ev.company_id
     external_id = ev.context["company"].get("external_id")
     covered = store.covered_events(uid, external_id)
-    articles = store.articles(ev.selection.lookback_hours, 1, as_of=scheduled_for.astimezone(timezone.utc))
-    stories_by_news = stories.group(articles)
+    story_keys = tuple(sorted((name, tuple(template.story_key or ())) for name, template in tpl.load_all().items()))
+    with _daily_corpus_lock:
+        articles, stories_by_news = _daily_corpus(ev.selection.lookback_hours, scheduled_for.astimezone(timezone.utc),
+                                                  store.article_revision(), story_keys)
 
     def story_id(article):
         return stories_by_news.get(article.news_id, {}).get("story_id") or article.event_id
@@ -233,12 +246,14 @@ def _prepare(ev: AiPreparationRequested) -> tuple[dict, dict | None]:
         res = None
     if res is None:
         cards, reason = [], None
+        failure_code = "MODEL_UNAVAILABLE"
         for m, a in chosen:
             old = store.card(f"card_{a.event_id}_{uid}")
             if old and old.context_version == ctx_version and not _retry_rules_card(old):
                 cards.append(old)
                 continue
             if not _budget_left():
+                failure_code = "BUDGET_EXHAUSTED"
                 reason = "дневной бюджет LLM исчерпан — построены не все карточки"
                 break
             try:
@@ -249,8 +264,8 @@ def _prepare(ev: AiPreparationRequested) -> tuple[dict, dict | None]:
             store.save_card(card, a.published_at)
             cards.append(card)
         if chosen and not cards:
-            out = _finished(ev, error={"code": "BUDGET_EXHAUSTED", "retryable": True,
-                                       "message": "Дневной бюджет LLM исчерпан, карточки не построены"})
+            out = _finished(ev, error={"code": failure_code, "retryable": True,
+                                       "message": reason or "Карточки не построены"})
             store.save_response(ev.request_id, out)
             return out, None
         if not chosen:

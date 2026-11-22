@@ -1,18 +1,54 @@
 """Модульность и прозрачность: реестр признаков, контекст из Account-Service, правки пользователя,
 проверка шаблонов и признаков, карточки по запросу (без LLM и RabbitMQ)."""
+import asyncio
 import json
 import uuid
 from datetime import datetime, timezone
 
 import pytest
 
-from alfa_ml import config, data, features, pipeline, service, store
+from alfa_ml import config, consumer, data, features, pipeline, service, store
 from alfa_ml import templates as tpl
 from alfa_ml.contracts import AiPreparationRequested, ProcessedArticle, TableValue, TemplateHit
 
 EVENT = json.loads((config.ROOT / "examples" / "10_ai_preparation_requested.json").read_text(encoding="utf-8"))
 UID = EVENT["company_id"]
 EXT = EVENT["context"]["company"]["external_id"]   # U_*: под ним лежит снимок карточек и спрашивает сборка product
+
+
+def test_zero_budget_disables_local_spending_check(monkeypatch):
+    monkeypatch.setattr(service.llm, "spent_today", lambda: 301)
+    monkeypatch.setattr(service, "BUDGET_RUB", 300)
+    assert not service._budget_left()
+    monkeypatch.setattr(service, "BUDGET_RUB", 0)
+    assert service._budget_left()
+
+
+def test_daily_consumer_uses_a_separate_parallel_pool(monkeypatch):
+    calls = {}
+
+    async def capture(name, setup, *, prefetch_count=1):
+        calls[name] = prefetch_count
+        if name == "account-daily":
+            assert setup.keywords["executor"]._max_workers == 8
+
+    monkeypatch.setattr(config, "ACCOUNT_RABBITMQ_ENABLED", True)
+    monkeypatch.setattr(config, "ACCOUNT_DAILY_CONCURRENCY", 8)
+    monkeypatch.setattr(consumer, "_loop", capture)
+    asyncio.run(consumer.run())
+    assert calls == {"news": 1, "account": 1, "account-daily": 8}
+
+
+def test_daily_story_grouping_reuses_unchanged_news_window(monkeypatch):
+    calls = []
+    monkeypatch.setattr(store, "articles", lambda *args, **kwargs: [])
+    monkeypatch.setattr(service.stories, "group", lambda articles: calls.append(articles) or {})
+    slot = datetime(2031, 1, 1, tzinfo=timezone.utc)
+    first = service._daily_corpus(168, slot, 10, ())
+    assert service._daily_corpus(168, slot, 10, ()) is first
+    assert len(calls) == 1
+    assert service._daily_corpus(168, slot, 11, ()) is not first
+    assert len(calls) == 2
 
 
 def test_csv_features_have_formula_and_source():
@@ -500,7 +536,7 @@ def test_new_live_preparation_retries_card_created_when_model_was_unavailable(mo
     assert service.render_result(new_result)["highlights"][0]["version"] == 2
 
 
-def test_feed_actions_hide_and_pin():
+def test_feed_actions_hide_and_pin(monkeypatch):
     """Меню новости: «скрыть» убирает её из ленты пользователя, «вернуть» — возвращает; у другого пользователя без изменений."""
     from fastapi.testclient import TestClient
 
@@ -508,7 +544,9 @@ def test_feed_actions_hide_and_pin():
 
     c = TestClient(app)
     uid = data.demo_companies()[0]
-    store.save_article(_art("n-hide", "Банк России сохранил ключевую ставку", 0, "key_rate", {"rate_new": 14.0}))
+    article = _art("n-hide", "Банк России сохранил ключевую ставку", 0, "key_rate", {"rate_new": 14.0})
+    monkeypatch.setattr(config, "AS_OF", article.published_at.isoformat())
+    store.save_article(article)
     ids = lambda user: [x["id"] for x in c.get("/api/news/feed", params={"companyId": uid, "userId": user, "period": "30d",
                                                                           "scope": "all", "collapse": False}).json()]
     assert "n-hide" in ids("u1")
