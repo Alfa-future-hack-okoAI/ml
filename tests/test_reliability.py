@@ -59,3 +59,19 @@ def test_user_template_only_for_its_company(monkeypatch):
     other = {**COMPANY, "company_id": "U_2"}
     assert pipeline.with_user_templates(a, other).templates == a.templates
     assert len(prompts) == 1
+
+
+
+def test_deadline_stops_llm_call_before_network(monkeypatch):
+    monkeypatch.setattr(config, "LLM_MODE", "live")
+    monkeypatch.setattr(llm, "spent_today", lambda: 0.0)
+    called = []
+    monkeypatch.setattr(llm._client, "with_options", lambda **k: called.append(k))
+    tok = llm.op_deadline.set(time.monotonic() + 1)
+    try:
+        with pytest.raises(llm.LLMError, match="время на генерацию истекло"):
+            llm.ask_json("card", "sys", f"user {time.time()}")
+    finally:
+        llm.op_deadline.reset(tok)
+    assert not called
+    assert llm.human_reason(llm.LLMError("x: время на генерацию истекло")) == "модель не ответила вовремя"

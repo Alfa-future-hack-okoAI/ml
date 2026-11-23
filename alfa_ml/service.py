@@ -739,6 +739,15 @@ CHAT_GENERATION_SECONDS = 165  # Keep a margin for Insight's 180-second ML timeo
 
 
 def chat(company_id: str, p: Profile, message: str, card_id: str | None = None) -> dict:
+    """Срок всего ответа — CHAT_DEADLINE_S: после него вызовы модели не начинаются, ответ — без модели."""
+    tok = llm.op_deadline.set(time.monotonic() + config.CHAT_DEADLINE_S)
+    try:
+        return _chat(company_id, p, message, card_id)
+    finally:
+        llm.op_deadline.reset(tok)
+
+
+def _chat(company_id: str, p: Profile, message: str, card_id: str | None = None) -> dict:
     trace = []
     deadline = time.monotonic() + CHAT_GENERATION_SECONDS
     pending = store.pending_draft(p.profile_id)

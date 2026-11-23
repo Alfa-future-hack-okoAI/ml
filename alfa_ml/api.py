@@ -6,6 +6,7 @@ import threading
 import time
 import uuid
 from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeout
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Literal
@@ -246,7 +247,10 @@ def chat(m: ChatIn):
             p = _profile(m.profileId, m.role, m.companyId, m.userId)
             _chat_runs[key] = (_chat_pool.submit(lambda: service.chat_front(service.chat(m.companyId, p, m.message, card_id))), now)
         fut = _chat_runs[key][0]
-    return fut.result()
+    try:
+        return fut.result(timeout=config.CHAT_DEADLINE_S + 15)
+    except FutureTimeout:   # ответ ещё готовится: повтор того же вопроса заберёт его, а не начнёт заново
+        raise HTTPException(504, "Ответ ещё готовится — повторите запрос через минуту.")
 
 
 # ── пути и параметры в форме front-api.md и репозитория frontend (camelCase) ──

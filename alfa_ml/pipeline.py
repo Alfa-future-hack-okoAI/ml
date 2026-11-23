@@ -270,9 +270,12 @@ BANK_QUERY_SECONDS = 15
 
 def build_card(a: ProcessedArticle, uid: str, instruction: str | None = None, prev: Card | None = None,
                *, deadline: float | None = None) -> Card:
-    """instruction — уточнение пользователя из чата («подробнее про импорт из Китая»); prev — прежняя версия карточки."""
+    """instruction — уточнение пользователя из чата («подробнее про импорт из Китая»); prev — прежняя версия карточки.
+    Срок карточки — меньшее из CARD_GENERATION_SECONDS (потолок ожидания Insight) и config.CARD_DEADLINE_S (p95 × 1,5):
+    после него вызовы модели не начинаются, карточка собирается из того, что есть. Срок выше по стеку (чат,
+    llm.op_deadline) llm.ask_json тоже учитывает."""
     tr = Trace()
-    card_deadline = time.monotonic() + CARD_GENERATION_SECONDS
+    card_deadline = time.monotonic() + min(CARD_GENERATION_SECONDS, config.CARD_DEADLINE_S)
     deadline = card_deadline if deadline is None else min(deadline, card_deadline)
     t0 = time.time()
     company, company_src, rows = data.context(uid)

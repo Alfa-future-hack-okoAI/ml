@@ -52,6 +52,13 @@ ADMIN_TOKEN = os.environ.get("ML_ADMIN_TOKEN", "")
 # Потолок расходов на модели за 24 ч. Проверяется в llm.ask_json перед каждым живым вызовом — на всех путях
 # (разбор новости, карточка, роль, чат), а не только при построении карточек.
 BUDGET_RUB = float(os.environ.get("LLM_BUDGET_RUB_PER_DAY", "300"))
+# Таймаут одной попытки вызова по роли, с. Карточка и проверка — p95 × 2 по трассам 417 карточек (черновик GLM
+# p95 14,9 с, проверка DeepSeek p95 6,4 с); чат замеров нет — с большим запасом.
+LLM_TIMEOUTS = {"card": float(os.environ.get("LLM_TIMEOUT_CARD", "30")), "check": float(os.environ.get("LLM_TIMEOUT_CHECK", "15")),
+                "chat": float(os.environ.get("LLM_TIMEOUT_CHAT", "120")), "default": float(os.environ.get("LLM_TIMEOUT_DEFAULT", "60"))}
+# Срок всей операции, с: карточка — p95 × 1,5 (p95 карточки 40,8 с); ответ чата — с большим запасом.
+CARD_DEADLINE_S = float(os.environ.get("CARD_DEADLINE_S", "60"))
+CHAT_DEADLINE_S = float(os.environ.get("CHAT_DEADLINE_S", "180"))
 # Новости, разобранные без модели, переразбираются фоном раз в REPARSE_EVERY_S, не больше REPARSE_BATCH за раз.
 REPARSE_EVERY_S = float(os.environ.get("REPARSE_EVERY_S", "300"))
 REPARSE_BATCH = int(os.environ.get("REPARSE_BATCH", "20"))
