@@ -75,3 +75,12 @@ def test_deadline_stops_llm_call_before_network(monkeypatch):
         llm.op_deadline.reset(tok)
     assert not called
     assert llm.human_reason(llm.LLMError("x: время на генерацию истекло")) == "модель не ответила вовремя"
+
+
+def test_rank_scale_has_room_at_top():
+    assert service.points(0.0) == 1
+    assert service.points(0.86) == 5          # медиана базы
+    assert service.points(2.59) == 9          # 99-й процентиль
+    assert service.points(10 + 0.5) == 10     # закреплённая
+    ranks = [service.points(r / 10) for r in range(0, 40)]
+    assert ranks == sorted(ranks)
