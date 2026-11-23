@@ -112,7 +112,8 @@ def _pick(sel: Selection, uid: str, company: dict, p: Profile) -> tuple[list, li
     Уровень и тему карточки правила шаблонов дают без LLM — новости, которые профиль скроет (ниже min_level,
     скрытая тема), пропускаются до построения карточки: иначе деньги уходят на пустой экран."""
     arts = store.articles(sel.lookback_hours, pl.TRIAGE_MIN)
-    story = stories.group(arts)
+    story = stories.group(arts)                    # сюжеты — по общему разбору, одинаковые для всех компаний
+    arts = [pl.with_user_templates(a, company) for a in arts]   # + шаблоны пользователей этой компании
     matches = sorted(((pl.match(a, uid, company), a) for a in arts if a.templates), key=lambda x: (-x[0].score, x[1].event_id))
     chosen, skipped, taken = [], [], {}
     for m, a in matches:
@@ -674,7 +675,7 @@ def rebuild_card(card_id: str, instruction: str | None, *, deadline: float | Non
     old = store.card(card_id)
     if not old:
         raise KeyError(card_id)
-    a = store.article(old.event_id)
+    a = pl.with_user_templates(store.article(old.event_id), data.context(old.company_id)[0])
     card = pl.build_card(a, old.company_id, instruction=instruction, prev=old, deadline=deadline)
     store.save_card(card, a.published_at)
     return card
@@ -724,7 +725,7 @@ def apply_draft(draft_id: str) -> dict:
     if d["kind"] == "template":
         t = tpl.save(d["yaml"], author=author, scope=scope)
         res = {"applied": "template", "id": t.id, "version": t.version, "scope": scope,
-               "note": "шаблон применяется к новостям, разобранным после сохранения"}
+               "note": "шаблон применяется к новостям вашей компании при следующей подготовке карточек"}
     else:
         ft = features.validate(d["yaml"], data.RAW_FIELDS).model_copy(update={"author": author, "scope": scope})
         ft = features.save(ft)

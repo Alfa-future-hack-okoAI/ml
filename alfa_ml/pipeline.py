@@ -133,6 +133,27 @@ def reparse(a: ProcessedArticle) -> ProcessedArticle:
     return process_article(news, a.event_id, sents=a.sentences)
 
 
+def with_user_templates(a: ProcessedArticle, company: dict) -> ProcessedArticle:
+    """Шаблоны пользователей этой компании извлекаются отдельным вызовом и только для неё: в общий разбор
+    (и в промпт всех новостей) они не попадают. Новость-кандидат — та, где есть ключевое слово шаблона.
+    Ответ модели кэшируется (llm_cache), повторный запрос бесплатен. Модель недоступна — новость без них."""
+    own = [t for t in tpl.load_all().values() if t.author != "team" and tpl.applies(t, company)]
+    if not own or a.parsed_by == "rules" or not a.sentences:
+        return a
+    low = " ".join(s.text for s in a.sentences).lower()
+    todo = [t for t in own if any(k.lower() in low for k in t.keywords)]
+    if not todo:
+        return a
+    store = {s.id: s for s in a.sentences}
+    try:
+        out, _ = ask("process_article", sentences=a.sentences, templates=todo)
+        extra = _hits(out, store, {t.id: t for t in todo})
+    except (llm.LLMError, ValueError, TypeError, AttributeError):
+        return a
+    have = {h.template_id for h in a.templates}
+    return a.model_copy(update={"templates": a.templates + [h for h in extra if h.template_id not in have]})
+
+
 # ── 2. сопоставление с компанией (детерминированно, по шаблонам) ────────────
 def _article_ctx(a: ProcessedArticle, c: dict) -> dict:
     share = FUNCS["share"]

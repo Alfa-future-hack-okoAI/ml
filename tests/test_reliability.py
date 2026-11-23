@@ -39,3 +39,23 @@ def test_reparse_waits_while_model_is_down(monkeypatch):
     monkeypatch.setattr(service.store, "save_article", lambda b: pytest.fail("сохранять нечего"))
     monkeypatch.setattr(pipeline, "ask", lambda name, **k: (_ for _ in ()).throw(llm.LLMError("down")))
     assert service.reparse_pending()["reparsed"] == 0
+
+
+def test_user_template_only_for_its_company(monkeypatch):
+    team = tpl.load_all()
+    user = tpl.Template(id="u_steel", title="Сталь", description="Новости о стали", keywords=["сталь"],
+                        table=[tpl.Field(name="up", type="bool", description="цены растут")], author="user", scope=["U_1"])
+    monkeypatch.setattr(tpl, "load_all", lambda: {**team, "u_steel": user})
+    assert "u_steel" not in {t.id for t in tpl.team_templates()}
+
+    prompts = []
+    def ask(name, templates=(), **k):
+        prompts.append([t.id for t in templates])
+        return {"templates": [{"id": "u_steel", "confidence": 0.8, "table": []}]}, {}
+    monkeypatch.setattr(pipeline, "ask", ask)
+    a = _article([], sentences=[pipeline.Sentence(id="news:n1:s1", kind="news", doc="n1", text="Сталь дорожает")])
+    assert [h.template_id for h in pipeline.with_user_templates(a, COMPANY).templates] == ["key_rate", "u_steel"]
+    assert prompts == [["u_steel"]]                      # отдельный вызов, только шаблон пользователя
+    other = {**COMPANY, "company_id": "U_2"}
+    assert pipeline.with_user_templates(a, other).templates == a.templates
+    assert len(prompts) == 1
