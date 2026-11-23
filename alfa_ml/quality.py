@@ -26,7 +26,9 @@ def health(cards: list[Card]) -> dict:
     claims = [c for card in cards for b in BLOCKS for c in getattr(card, b)]
     sourced = [c for c in claims if c.kind in ("fact", "bank")]
     secs = [sum(t.duration_ms for t in card.trace) / 1000 for card in cards]
-    revised = sum(1 for card in cards if any(t.status == "revised" or "попытка 2" in t.summary for t in card.trace))
+    # только вторая попытка черновика: статус revised есть и у bank_freshness (вытеснен отчёт банка) — это не доработка,
+    # с ним показатель был 0,90 вместо 0,79
+    revised = sum(1 for card in cards if any(t.step == "draft_card" and "попытка 2" in t.summary for t in card.trace))
     return {
         "cards": len(cards),
         "status": dict(Counter(c.status for c in cards)),

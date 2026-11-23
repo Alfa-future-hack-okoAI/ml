@@ -298,7 +298,11 @@ def _prepare(ev: AiPreparationRequested) -> tuple[dict, dict | None]:
         for c in cards:                       # роль известна из события — надстройка сразу, к первому показу
             if roles.get(c, p) is None:
                 roles.build(c, p)
-        return _save_preparation_result(ev, key, ctx_version, news_revision, pv, cards, weak, reason)
+        # неполный результат (кончился бюджет, модель недоступна) не кэшируем по ключу: иначе тот же запрос
+        # получал бы недостроенный набор и после возвращения модели — пока не сменится набор новостей
+        partial = len(cards) < len(chosen)
+        return _save_preparation_result(ev, f"partial:{uuid.uuid4()}" if partial else key, ctx_version, news_revision, pv,
+                                        cards, weak, reason)
     out = _finished(ev, result={k: res[k] for k in ("result_id", "news_revision", "pipeline_version", "generated_at")})
     store.save_response(ev.request_id, out)
     return out, res
@@ -573,6 +577,7 @@ def feed(company_id: str, p: Profile, period: str = "24h", scope: str = "company
                     "matchScore": round(score, 3), "cardId": c.card_id if c else None,
                     "hiddenByProfile": bool(c and not v), "pinned": a.event_id in p.pinned_events,
                     "importance": a.importance, "parsedBy": a.parsed_by, "notice": a.parse_note,
+                    "modality": a.modality,
                     "storyId": story.get(a.news_id, {}).get("story_id"), "sameEventWhy": story.get(a.news_id, {}).get("why")})
     if collapse:
         out = _collapse(out)
