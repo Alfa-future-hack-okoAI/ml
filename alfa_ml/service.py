@@ -3,7 +3,6 @@
 import hashlib
 import json
 import logging
-import os
 import threading
 import time
 import uuid
@@ -21,7 +20,7 @@ from alfa_ml.contracts import AiPreparationRequested, Card, CollectedNews, Profi
 
 log = logging.getLogger("alfa_ml")
 LEVELS = {"low": 1, "medium": 2, "high": 3}
-BUDGET_RUB = float(os.environ.get("LLM_BUDGET_RUB_PER_DAY", "300"))
+BUDGET_RUB = config.BUDGET_RUB
 
 
 def _budget_left() -> bool:

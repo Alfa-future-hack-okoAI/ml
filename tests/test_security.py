@@ -114,3 +114,11 @@ def test_user_feature_and_template_need_company_scope():
     with pytest.raises(ValueError, match="company_id"):
         tpl.save(_template("t.price > 1").replace("id: evil", "id: no_scope_tpl"), author="user:test")
 
+
+def test_budget_blocks_every_live_call(monkeypatch):
+    """Потолок бюджета проверяется в самом вызове модели — и для чата, и для разбора новости."""
+    from alfa_ml import llm
+    monkeypatch.setattr(config, "LLM_MODE", "live")
+    monkeypatch.setattr(llm, "spent_today", lambda: config.BUDGET_RUB + 1)
+    with pytest.raises(llm.LLMError, match="бюджет"):
+        llm.ask_json("chat", "s", "вопрос, которого нет в кэше " + pipeline.new_id())

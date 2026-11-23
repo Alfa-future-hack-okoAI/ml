@@ -51,6 +51,8 @@ def ask_json(role: str, system: str, user: str, *, retries: int = 3,
         return json.loads(row[0]), {"model": model, "cached": True, "cost": 0.0}
     if config.LLM_MODE == "replay":
         raise LLMError("ключа к моделям нет: режим replay, доступны только ответы из снапшота")
+    if config.BUDGET_RUB > 0 and spent_today() > config.BUDGET_RUB:   # 0 — без потолка ML; чат и POST /v1/news открыты наружу: без этой проверки они тратили без потолка
+        raise LLMError(f"дневной бюджет LLM {config.BUDGET_RUB:.0f} ₽ исчерпан")
     last = None
     for attempt in range(1, retries + 1):
         timeout = REQUEST_TIMEOUT_SECONDS if deadline is None else min(REQUEST_TIMEOUT_SECONDS, deadline - time.monotonic())

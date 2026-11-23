@@ -49,6 +49,9 @@ LLM_MODE = "live" if LLM_API_KEY else "replay"
 AS_OF = os.environ.get("AS_OF", "")   # ISO-время, от которого считается окно ленты; пусто — сейчас (в replay — снапшот)
 # Командные шаблоны через HTTP меняются только с заголовком X-Admin-Token; пусто — нельзя вовсе (только файлами в репозитории)
 ADMIN_TOKEN = os.environ.get("ML_ADMIN_TOKEN", "")
+# Потолок расходов на модели за 24 ч. Проверяется в llm.ask_json перед каждым живым вызовом — на всех путях
+# (разбор новости, карточка, роль, чат), а не только при построении карточек.
+BUDGET_RUB = float(os.environ.get("LLM_BUDGET_RUB_PER_DAY", "300"))
 
 
 def write_atomic(path: Path, text: str):
