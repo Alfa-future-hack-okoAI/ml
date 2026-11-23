@@ -53,6 +53,9 @@ def same_event(a: ProcessedArticle, b: ProcessedArticle, df: Counter | None = No
     (df["#docs"] — сколько всего новостей)."""
     if not (a.published_at and b.published_at) or abs(a.published_at - b.published_at) > timedelta(hours=STORY_WINDOW_H):
         return None
+    # прогноз и слух не склеиваются с решением или данными: «ЦБ может снизить ставку» и «ЦБ снизил ставку» — разные события
+    if ({a.modality, b.modality} & {"forecast", "rumor"}) and a.modality != b.modality:
+        return None
     sa, sb = signature(a), signature(b)
     if not sa or not sb or sa[0] != sb[0]:
         return None

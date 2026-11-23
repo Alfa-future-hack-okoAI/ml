@@ -8,7 +8,7 @@ from functools import lru_cache
 import yaml
 from jinja2 import Environment, StrictUndefined
 
-from alfa_ml import config, data, llm, sources
+from alfa_ml import config, data, llm, reliability, sources
 from alfa_ml import templates as tpl
 from alfa_ml.contracts import (Card, Channel, Claim, CollectedNews, EventValue, Factor, Match, ProcessedArticle,
                                Sentence, TableValue, TemplateHit, TraceStep)
@@ -39,6 +39,9 @@ class Trace:
 
 # ── 1. разбор новости ───────────────────────────────────────────────────────
 TRIAGE_MIN = 3   # ниже — новость не идёт в полный разбор (бюджет: дешёвая модель по заголовку)
+
+
+MODALITIES = ("decision", "data", "plan", "forecast", "rumor", "unknown")
 
 
 def _sentences(news: CollectedNews):
@@ -98,13 +101,14 @@ def _hits(out: dict, store: dict, known: dict) -> list[TemplateHit]:
 
 def _parsed_article(news, event_id, out: dict, sents, store) -> ProcessedArticle:
     hits = _hits(out, store, {t.id: t for t in tpl.team_templates()})
+    mod = out.get("modality") if out.get("modality") in MODALITIES else "unknown"
     return ProcessedArticle(
         news_id=news.id, event_id=event_id or news.id, title=news.title, url=news.url,
         published_at=news.published_at, source=news.source, summary=out.get("summary", news.title),
         importance=max(1, min(5, int(out.get("importance", 1)))),
         okved_sections=[s for s in out.get("okved_sections", []) if s in data.SECTION_NAMES],
         regions=out.get("regions", []) or [], countries=[c.upper() for c in out.get("countries", []) or []],
-        entities=out.get("entities", []) or [], templates=hits, sentences=sents)
+        entities=out.get("entities", []) or [], templates=hits, sentences=sents, modality=mod)
 
 
 def rules_article(news: CollectedNews, event_id: str | None = None, sents: list[Sentence] | None = None,
@@ -159,7 +163,7 @@ def _article_ctx(a: ProcessedArticle, c: dict) -> dict:
     share = FUNCS["share"]
     cp = max(share(c.get("buyers"), a.okved_sections), share(c.get("suppliers"), a.okved_sections))
     return {"okved_hit": c["okved_section"] in a.okved_sections, "region_hit": c["region"] in a.regions,
-            "counterparty_hit": cp, "countries": a.countries, "importance": a.importance}
+            "counterparty_hit": cp, "countries": a.countries, "importance": a.importance, "modality": a.modality}
 
 
 def _table(hit: TemplateHit) -> dict:
@@ -183,7 +187,11 @@ def match(a: ProcessedArticle, uid: str, company: dict | None = None) -> Match:
             except Exception:
                 continue
     raw = sum(f.weight for f in factors)
-    score = round(min(1.0, raw) * (0.4 + 0.15 * a.importance), 3)   # важность новости 1–5 масштабирует связь
+    tr = reliability.tier(a.source, a.url)       # надёжность источника (reliability.yaml) — множитель, виден фактором
+    if factors and tr["weight"] != 1:
+        factors.append(Factor(name=f"источник: {tr['title']}", weight=0.0,
+                              why=f"Источник новости — {tr['title'].lower()}: балл связи × {tr['weight']:g}"))
+    score = round(min(1.0, raw) * (0.4 + 0.15 * a.importance) * tr["weight"], 3)   # важность новости 1–5 масштабирует связь
     return Match(event_id=a.event_id, company_id=uid, score=score, factors=factors)
 
 
@@ -211,8 +219,10 @@ def channels(a: ProcessedArticle, uid: str, company: dict) -> list[Channel]:
             if fired:
                 names = {"c": company, "t": table, "x": calc, "a": actx}
                 inputs = {f"{v}.{k}": _plain(names[v].get(k)) for v, k in sorted(refs(r.when)) if v in names}
-                out.append(Channel(template_id=t.id, channel=r.channel, status=r.status, level=r.level,
-                                   because=r.because, when=r.when, inputs=inputs,
+                level = reliability.shift_level(r.level, a.modality)     # прогноз и слух — на ступень ниже
+                because = r.because if level == r.level else                     f"{r.because} (это {reliability.modality(a.modality)['title'].lower()}, а не решение: уровень {r.level} → {level})"
+                out.append(Channel(template_id=t.id, channel=r.channel, status=r.status, level=level,
+                                   because=because, when=r.when, inputs=inputs,
                                    source_ids=tpl.source_ids_for(company, r.uses) + table_ids + [f"template:{t.id}@v{t.version}:rule:{n}"]))
     return out
 

@@ -5,11 +5,69 @@ from datetime import datetime, timezone
 
 import pytest
 
-from alfa_ml import config, llm, pipeline, service
+from alfa_ml import config, llm, pipeline, reliability, service, stories
 from alfa_ml import templates as tpl
 from alfa_ml.contracts import CollectedNews, ProcessedArticle, TableValue, TemplateHit
 
 from tests.test_core import COMPANY, _article
+
+
+def test_source_tier_by_domain_and_name():
+    assert reliability.tier("interfax", None)["tier"] == "agency"
+    assert reliability.tier(None, "https://www.sport-interfax.ru/x")["tier"] == "agency"
+    assert reliability.tier(None, "https://t.me/channel/1")["tier"] == "social"
+    assert reliability.tier("неизвестный", "https://example.org")["tier"] == "other"
+
+
+def test_weak_source_lowers_match_score():
+    table = [TableValue(name="direction", value="hold")]
+    strong = pipeline.match(_article(table).model_copy(update={"source": "interfax"}), "U_1", COMPANY).score
+    weak = pipeline.match(_article(table).model_copy(update={"source": "t.me"}), "U_1", COMPANY).score
+    assert weak == pytest.approx(strong * 0.6, abs=0.01)
+
+
+def test_forecast_lowers_channel_level():
+    def level(modality):
+        a = _article([TableValue(name="trade_barrier", value=True)], tid="fx_trade", countries=["КИТАЙ"], modality=modality)
+        return next(c for c in pipeline.channels(a, "U_1", COMPANY) if c.channel == "Торговля со страной-партнёром")
+    assert level("decision").level == "high"
+    c = level("forecast")
+    assert c.level == "medium" and "high → medium" in c.because
+
+
+def test_forecast_not_merged_with_decision():
+    now = datetime.now(timezone.utc)
+    def art(nid, modality):
+        return ProcessedArticle(news_id=nid, event_id=nid, title="ЦБ снизил ключевую ставку до 14%", url=None,
+                                published_at=now, source="interfax", summary="ЦБ снизил ключевую ставку до 14%",
+                                importance=5, entities=["Банк России"], modality=modality,
+                                templates=[TemplateHit(template_id="key_rate", template_version=1, confidence=1.0,
+                                                       table=[TableValue(name="direction", value="cut")])])
+    assert stories.same_event(art("a", "decision"), art("b", "forecast")) is None
+
+
+def test_rank_scale_has_room_at_top():
+    assert service.points(0.0) == 1
+    assert service.points(0.86) == 5          # медиана базы
+    assert service.points(2.59) == 9          # 99-й процентиль
+    assert service.points(10 + 0.5) == 10     # закреплённая
+    ranks = [service.points(r / 10) for r in range(0, 40)]
+    assert ranks == sorted(ranks)
+
+
+def test_deadline_stops_llm_call_before_network(monkeypatch):
+    monkeypatch.setattr(config, "LLM_MODE", "live")
+    monkeypatch.setattr(llm, "spent_today", lambda: 0.0)
+    called = []
+    monkeypatch.setattr(llm._client, "with_options", lambda **k: called.append(k))
+    tok = llm.op_deadline.set(time.monotonic() + 1)
+    try:
+        with pytest.raises(llm.LLMError, match="время на генерацию истекло"):
+            llm.ask_json("card", "sys", f"user {time.time()}")
+    finally:
+        llm.op_deadline.reset(tok)
+    assert not called
+    assert llm.human_reason(llm.LLMError("x: время на генерацию истекло")) == "модель не ответила вовремя"
 
 
 def test_rules_article_tells_user_and_gets_reparsed(monkeypatch):
@@ -59,28 +117,3 @@ def test_user_template_only_for_its_company(monkeypatch):
     other = {**COMPANY, "company_id": "U_2"}
     assert pipeline.with_user_templates(a, other).templates == a.templates
     assert len(prompts) == 1
-
-
-
-def test_deadline_stops_llm_call_before_network(monkeypatch):
-    monkeypatch.setattr(config, "LLM_MODE", "live")
-    monkeypatch.setattr(llm, "spent_today", lambda: 0.0)
-    called = []
-    monkeypatch.setattr(llm._client, "with_options", lambda **k: called.append(k))
-    tok = llm.op_deadline.set(time.monotonic() + 1)
-    try:
-        with pytest.raises(llm.LLMError, match="время на генерацию истекло"):
-            llm.ask_json("card", "sys", f"user {time.time()}")
-    finally:
-        llm.op_deadline.reset(tok)
-    assert not called
-    assert llm.human_reason(llm.LLMError("x: время на генерацию истекло")) == "модель не ответила вовремя"
-
-
-def test_rank_scale_has_room_at_top():
-    assert service.points(0.0) == 1
-    assert service.points(0.86) == 5          # медиана базы
-    assert service.points(2.59) == 9          # 99-й процентиль
-    assert service.points(10 + 0.5) == 10     # закреплённая
-    ranks = [service.points(r / 10) for r in range(0, 40)]
-    assert ranks == sorted(ranks)

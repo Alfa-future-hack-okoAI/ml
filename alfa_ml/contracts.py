@@ -92,6 +92,8 @@ class ProcessedArticle(BaseModel):
     countries: list[str] = []
     templates: list[TemplateHit] = []
     sentences: list[Sentence] = []
+    # что это за сообщение: решение, данные, план, прогноз, слух — reliability.yaml задаёт, как это меняет уровень
+    modality: Literal["decision", "data", "plan", "forecast", "rumor", "unknown"] = "unknown"
     parsed_by: Literal["llm", "rules"] = "llm"   # rules — модель была недоступна; такую новость переразбирают позже
     parse_note: str | None = None                # почему без модели — показывается пользователю
 
