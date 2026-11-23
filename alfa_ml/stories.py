@@ -8,6 +8,7 @@
 import re
 from collections import Counter
 from datetime import timedelta
+from typing import NamedTuple
 
 from alfa_ml import templates as tpl
 from alfa_ml.contracts import ProcessedArticle
@@ -48,32 +49,48 @@ def signature(a: ProcessedArticle) -> tuple[str, tuple | None] | None:
     return hit.template_id, (vals if all(v is not None for v in vals) else ())
 
 
-def same_event(a: ProcessedArticle, b: ProcessedArticle, df: Counter | None = None) -> str | None:
-    """Почему a и b — одно событие, или None. df — в скольких новостях корпуса встречается основа слова
-    (df["#docs"] — сколько всего новостей)."""
-    if not (a.published_at and b.published_at) or abs(a.published_at - b.published_at) > timedelta(hours=STORY_WINDOW_H):
-        return None
-    sa, sb = signature(a), signature(b)
+class _StoryTerms(NamedTuple):
+    signature: tuple[str, tuple | None] | None
+    words: set[str]
+    entities: set[str]
+
+
+def _terms(article: ProcessedArticle) -> _StoryTerms:
+    return _StoryTerms(signature(article), _words(article), {e.strip().lower() for e in article.entities} - _AGENCIES)
+
+
+def _compare(a: _StoryTerms, b: _StoryTerms, df: Counter | None) -> str | None:
+    sa, sb = a.signature, b.signature
     if not sa or not sb or sa[0] != sb[0]:
         return None
-    ea, eb = ({e.strip().lower() for e in x.entities} - _AGENCIES for x in (a, b))
+    ea, eb = a.entities, b.entities
     if ea and eb and not ea & eb:                      # у событий нет ни одного общего участника
         return None
-    wa, wb = _words(a), _words(b)
-    j = len(wa & wb) / max(1, len(wa | wb))
+    wa, wb = a.words, b.words
+    shared = wa & wb
+    j = len(shared) / max(1, len(wa) + len(wb) - len(shared))
     if j >= SAME_TEXT:
         return f"шаблон {sa[0]}, почти тот же текст ({j:.0%})"
-    rare = {w for w in wa & wb if df is None or df[w] <= max(2, int(RARE_SHARE * df["#docs"]))}
     if sa[1] is None:                                  # у шаблона нет ключевых полей — только почти тот же текст
         # «Аэропорт Казани приостановил работу» и «Аэропорт Пскова приостановил работу» совпадают на 60%:
         # нужен общий редкий токен — обычно название города, компании, закона
-        if j >= TEXT_ONLY and rare:
-            return f"шаблон {sa[0]}, текст совпадает на {j:.0%}, общее редкое: {', '.join(sorted(rare)[:3])}"
+        if j >= TEXT_ONLY:
+            rare = {w for w in shared if df is None or df[w] <= max(2, int(RARE_SHARE * df["#docs"]))}
+            if rare:
+                return f"шаблон {sa[0]}, текст совпадает на {j:.0%}, общее редкое: {', '.join(sorted(rare)[:3])}"
         return None
     if sa[1] and sa[1] == sb[1] and j >= MIN_WORDS:
         keys = tpl.load_all()[sa[0]].story_key
         return f"шаблон {sa[0]}: " + ", ".join(f"{k}={v}" for k, v in zip(keys, sa[1])) + f"; общих слов {j:.0%}"
     return None
+
+
+def same_event(a: ProcessedArticle, b: ProcessedArticle, df: Counter | None = None) -> str | None:
+    """Почему a и b — одно событие, или None. df — в скольких новостях корпуса встречается основа слова
+    (df["#docs"] — сколько всего новостей)."""
+    if not (a.published_at and b.published_at) or abs(a.published_at - b.published_at) > timedelta(hours=STORY_WINDOW_H):
+        return None
+    return _compare(_terms(a), _terms(b), df)
 
 
 def group(arts: list[ProcessedArticle]) -> dict[str, dict]:
@@ -83,8 +100,14 @@ def group(arts: list[ProcessedArticle]) -> dict[str, dict]:
     by_id = {a.news_id: a for a in arts}
     parent = {a.news_id: a.news_id for a in arts}
     why = {}
-    df = Counter(w for a in arts for w in _words(a))
+    terms = {a.news_id: _terms(a) for a in arts}
+    by_template: dict[str, list[ProcessedArticle]] = {}
+    for a in arts:
+        if key := terms[a.news_id].signature:
+            by_template.setdefault(key[0], []).append(a)
+    df = Counter(w for a in arts for w in terms[a.news_id].words)
     df["#docs"] = len(arts)
+    window = timedelta(hours=STORY_WINDOW_H)
 
     def root(x):
         while parent[x] != x:
@@ -92,16 +115,22 @@ def group(arts: list[ProcessedArticle]) -> dict[str, dict]:
             x = parent[x]
         return x
 
-    for i, a in enumerate(arts):
-        for b in arts[i + 1:]:
-            if b.published_at - a.published_at > timedelta(hours=STORY_WINDOW_H):
-                break
-            ra, rb = root(a.news_id), root(b.news_id)
-            # и с соседом, и с первой новостью сюжета: иначе цепочка «решение ЦБ → рубль → итоги торгов» склеивает всё
-            if ra != rb and (r := same_event(a, b, df)) and (ra == a.news_id or same_event(by_id[ra], b, df)):
+    for candidates in by_template.values():
+        for i, a in enumerate(candidates):
+            for j in range(i + 1, len(candidates)):
+                b = candidates[j]
+                if b.published_at - a.published_at > window:
+                    break
+                ra, rb = root(a.news_id), root(b.news_id)
+                if ra == rb or not (reason := _compare(terms[a.news_id], terms[b.news_id], df)):
+                    continue
+                # Сверяем и с первой публикацией: иначе цепочка похожих новостей склеит разные события.
+                if ra != a.news_id and (b.published_at - by_id[ra].published_at > window
+                                        or not _compare(terms[ra], terms[b.news_id], df)):
+                    continue
                 first, other = sorted((ra, rb), key=order.get)
-                parent[other] = first                    # корень сюжета — самая ранняя новость
-                why.setdefault(b.news_id, r)
+                parent[other] = first
+                why.setdefault(b.news_id, reason)
     roots = {root(x) for x in why}
     return {a.news_id: {"story_id": root(a.news_id), "why": why.get(a.news_id)}
             for a in arts if root(a.news_id) != a.news_id or a.news_id in roots}
