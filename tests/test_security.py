@@ -86,10 +86,31 @@ def test_http_cannot_overwrite_team_template_or_feature():
     assert c.post("/v1/templates?author=team", content=team.encode(), headers={**hdr, "X-Admin-Token": ""}).status_code == 403
     # author: team внутри YAML не делает шаблон командным
     sneaky = team.replace("id: key_rate", "id: key_rate_copy") + "\nauthor: team\n"
-    r = c.post("/v1/templates", content=sneaky.encode(), headers=hdr)
-    assert r.status_code == 200 and r.json()["author"].startswith("user:")
+    assert c.post("/v1/templates", content=sneaky.encode(), headers=hdr).status_code == 422   # без company_id — нельзя
+    r = c.post("/v1/templates?company_id=U_TEST", content=sneaky.encode(), headers=hdr)
+    assert r.status_code == 200 and r.json()["author"].startswith("user:") and r.json()["scope"] == ["U_TEST"]
     assert not (config.TEMPLATES_DIR / "key_rate_copy.yaml").exists()
     assert (config.TEMPLATES_DIR / "key_rate.yaml").read_text(encoding="utf-8") == before
     ft = "name: has_credit\ntitle: x\nexpr: 'True'\n"
     assert c.post("/v1/features?author=team", content=ft.encode(), headers=hdr).status_code == 403
     assert c.post("/v1/features", content=ft.encode(), headers=hdr).status_code == 422
+
+
+def test_feature_text_cannot_run_code():
+    """Поле text признака рендерит Jinja. Без песочницы «{{ cycler.__init__.__globals__.os… }}» выполнялось на сервере
+    (POST /v1/features открыт наружу). В песочнице такой текст не исполняется, признак показывается по шаблону «название: значение»."""
+    ft = features.validate("name: probe_ssti\ntitle: Проба\nexpr: \"'x'\"\n"
+                           "text: \"{{ cycler.__init__.__globals__.os.getcwd() }}\"\n", data.RAW_FIELDS)
+    features.save(ft.model_copy(update={"author": "user:test", "scope": ["U_SSTI"]}))
+    _, src, _ = features.compute({"name": "t"}, "U_SSTI", [])
+    assert src["company:U_SSTI:probe_ssti"].text == "Проба: x."
+
+
+def test_user_feature_and_template_need_company_scope():
+    """Без company_id признак или шаблон пользователя действовал бы для всех компаний."""
+    ft = features.validate("name: no_scope\ntitle: x\nexpr: 'True'\n", data.RAW_FIELDS)
+    with pytest.raises(ValueError, match="company_id"):
+        features.save(ft.model_copy(update={"author": "user:test"}))
+    with pytest.raises(ValueError, match="company_id"):
+        tpl.save(_template("t.price > 1").replace("id: evil", "id: no_scope_tpl"), author="user:test")
+

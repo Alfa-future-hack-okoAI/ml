@@ -49,10 +49,23 @@ LLM_MODE = "live" if LLM_API_KEY else "replay"
 AS_OF = os.environ.get("AS_OF", "")   # ISO-время, от которого считается окно ленты; пусто — сейчас (в replay — снапшот)
 # Командные шаблоны через HTTP меняются только с заголовком X-Admin-Token; пусто — нельзя вовсе (только файлами в репозитории)
 ADMIN_TOKEN = os.environ.get("ML_ADMIN_TOKEN", "")
+
+
+def write_atomic(path: Path, text: str):
+    """Запись через временный файл и replace: падение посреди записи не оставит обрезанный YAML,
+    из-за которого load_all() падал бы на каждом запросе."""
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)
+
+
 for _name in ("ml.sqlite", "llm_cache.sqlite"):
     if not (STATE_DIR / _name).exists() and (SNAPSHOT_DIR / f"{_name}.gz").exists():
-        with gzip.open(SNAPSHOT_DIR / f"{_name}.gz") as _src, open(STATE_DIR / _name, "wb") as _dst:
+        # во временный файл, потом replace: обрыв распаковки не оставит полбазы, которую следующий старт примет за целую
+        _tmp = STATE_DIR / f"{_name}.unpack"
+        with gzip.open(SNAPSHOT_DIR / f"{_name}.gz") as _src, open(_tmp, "wb") as _dst:
             shutil.copyfileobj(_src, _dst)
+        os.replace(_tmp, STATE_DIR / _name)
 # Шаблоны и признаки, добавленные пользователями, — отдельно от командных (не в git, у каждого развёртывания свои).
 USER_TEMPLATES_DIR = STATE_DIR / "user_templates"
 USER_FEATURES_FILE = STATE_DIR / "user_features.yaml"
