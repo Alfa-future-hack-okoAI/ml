@@ -104,6 +104,14 @@ def article_counts(windows: dict[str, int], as_of: datetime) -> dict[str, int]:
         }
 
 
+def articles_parsed_by_rules(limit: int | None = None) -> list[ProcessedArticle]:
+    """Новости, разобранные без модели (модель была недоступна), — свежие первыми: их переразбирает service.reparse_pending."""
+    with _lock:
+        rows = _db.execute("select json from articles where json_extract(json, '$.parsed_by')='rules' "
+                           "order by published_at desc" + (f" limit {int(limit)}" if limit else "")).fetchall()
+    return [ProcessedArticle.model_validate_json(r[0]) for r in rows]
+
+
 def save_card(c: Card, published_at: datetime | None, *, overwrite: bool = True) -> bool:
     with _lock:
         old = _db.execute("select json from cards where card_id=?", (c.card_id,)).fetchone()

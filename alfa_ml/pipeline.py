@@ -41,39 +41,63 @@ class Trace:
 TRIAGE_MIN = 3   # ниже — новость не идёт в полный разбор (бюджет: дешёвая модель по заголовку)
 
 
-def process_article(news: CollectedNews, event_id: str | None = None) -> ProcessedArticle:
+def _sentences(news: CollectedNews):
     text = news.content or news.rss_description or ""
+    return sources.split(f"news:{news.id}", "news", news.title, f"{news.title}.\n{text}",
+                         url=news.url, published_at=news.published_at)[:60]   # ~60 предложений хватает, дальше — хвосты статей
+
+
+def process_article(news: CollectedNews, event_id: str | None = None, sents: list[Sentence] | None = None) -> ProcessedArticle:
+    """sents — уже нарезанные предложения (переразбор новости, сохранённой без модели: ID предложений не меняются).
+    В общий разбор идут только командные шаблоны: шаблон пользователя извлекается отдельно, для его компании
+    (with_user_templates)."""
+    sents = sents or _sentences(news)
+    text = news.content or news.rss_description or " ".join(s.text for s in sents[1:])
     try:
         tri, _ = ask("triage", title=news.title, lead=(news.rss_description or text)[:400])
-    except llm.LLMError:
-        return rules_article(news, event_id)
-    imp = max(1, min(5, int(tri.get("importance", 1))))
+        imp = max(1, min(5, int(tri.get("importance", 1))))
+    except llm.LLMError as e:
+        return rules_article(news, event_id, sents, reason=llm.human_reason(e))
+    except (ValueError, TypeError):   # кривой JSON («importance»: «высокая») — как отказ модели, а не потеря новости
+        return rules_article(news, event_id, sents, reason="модель вернула ответ не той формы")
     if imp < TRIAGE_MIN:
         return ProcessedArticle(news_id=news.id, event_id=event_id or news.id, title=news.title, url=news.url,
                                 published_at=news.published_at, source=news.source, summary=news.title,
                                 importance=imp)
-    sents = sources.split(f"news:{news.id}", "news", news.title, f"{news.title}.\n{text}",
-                          url=news.url, published_at=news.published_at)[:60]   # ~60 предложений хватает, дальше — хвосты статей
     store = {s.id: s for s in sents}
     try:
-        out, _meta = ask("process_article", sentences=sents, templates=list(tpl.load_all().values()))
-    except llm.LLMError:
-        return rules_article(news, event_id)
+        out, _meta = ask("process_article", sentences=sents, templates=tpl.team_templates())
+        return _parsed_article(news, event_id, out, sents, store)
+    except llm.LLMError as e:
+        return rules_article(news, event_id, sents, reason=llm.human_reason(e))
+    except (ValueError, TypeError, AttributeError):   # ответ не той формы
+        return rules_article(news, event_id, sents, reason="модель вернула ответ не той формы")
+
+
+def _hits(out: dict, store: dict, known: dict) -> list[TemplateHit]:
     hits = []
-    known = tpl.load_all()
     for h in out.get("templates", []) or []:
         t = known.get(h.get("id"))
         if not t:
             continue
+        enums = {f.name: f.values for f in t.table if f.type == "enum" and f.values}
         table = []
         for v in h.get("table", []) or []:
             ids = [i for i in v.get("source_ids", []) or [] if i in store]
             ok = sources.quote_found(v.get("quote"), ids, store)
+            val = v.get("value") if ok else None
+            if v.get("name") in enums and val not in enums[v["name"]]:
+                val = None    # «mixed» вне списка значений: правила его не ждут, а story_key склеивал бы по нему
             # значение без найденной цитаты в таблицу не берём: правила не должны срабатывать на выдумке
-            table.append(TableValue(name=v.get("name", ""), value=v.get("value") if ok else None,
+            table.append(TableValue(name=v.get("name", ""), value=val,
                                     source_ids=ids if ok else [], quote=v.get("quote") if ok else None))
         hits.append(TemplateHit(template_id=t.id, template_version=t.version,
-                                confidence=float(h.get("confidence", 0.5)), table=table))
+                                confidence=max(0.0, min(1.0, float(h.get("confidence", 0.5)))), table=table))
+    return hits
+
+
+def _parsed_article(news, event_id, out: dict, sents, store) -> ProcessedArticle:
+    hits = _hits(out, store, {t.id: t for t in tpl.team_templates()})
     return ProcessedArticle(
         news_id=news.id, event_id=event_id or news.id, title=news.title, url=news.url,
         published_at=news.published_at, source=news.source, summary=out.get("summary", news.title),
@@ -83,20 +107,30 @@ def process_article(news: CollectedNews, event_id: str | None = None) -> Process
         entities=out.get("entities", []) or [], templates=hits, sentences=sents)
 
 
-def rules_article(news: CollectedNews, event_id: str | None = None) -> ProcessedArticle:
+def rules_article(news: CollectedNews, event_id: str | None = None, sents: list[Sentence] | None = None,
+                  reason: str | None = None) -> ProcessedArticle:
     """Разбор без модели: шаблоны — по ключевым словам из их YAML, таблица пустая (значения без цитаты не берём),
-    поэтому сработают только правила, которые смотрят на признаки компании. Важность 3 — новость дошла до разбора."""
-    text = news.content or news.rss_description or ""
-    sents = sources.split(f"news:{news.id}", "news", news.title, f"{news.title}.\n{text}",
-                          url=news.url, published_at=news.published_at)[:60]
-    low = f"{news.title} {text}".lower()
+    поэтому сработают только правила, которые смотрят на признаки компании. Важность 3 — новость дошла до разбора.
+    parsed_by = rules: такую новость переразбирает service.reparse_pending, когда модель снова отвечает."""
+    sents = sents or _sentences(news)
+    low = f"{news.title} {news.content or news.rss_description or ' '.join(s.text for s in sents)}".lower()
     hits = [TemplateHit(template_id=t.id, template_version=t.version,
                         confidence=min(1.0, 0.3 + 0.1 * sum(k.lower() in low for k in t.keywords)),
                         table=[TableValue(name=f.name, value=None) for f in t.table])
-            for t in tpl.load_all().values() if not t.scope and any(k.lower() in low for k in t.keywords)]
+            for t in tpl.team_templates() if any(k.lower() in low for k in t.keywords)]
     return ProcessedArticle(news_id=news.id, event_id=event_id or news.id, title=news.title, url=news.url,
                             published_at=news.published_at, source=news.source, summary=news.title,
-                            importance=3, templates=hits, sentences=sents)
+                            importance=3, templates=hits, sentences=sents, parsed_by="rules",
+                            parse_note=f"Новость разобрана без модели: {reason or 'модель недоступна'}. "
+                                       "Значения из текста (ставка, курс, направление) не извлечены; "
+                                       "новость будет переразобрана, когда модель снова ответит.")
+
+
+def reparse(a: ProcessedArticle) -> ProcessedArticle:
+    """Переразбор новости, сохранённой без модели, по её же предложениям: ID предложений и ссылки на них не меняются."""
+    news = CollectedNews(id=a.news_id, source=a.source, external_id=a.url or a.news_id, title=a.title, url=a.url,
+                         published_at=a.published_at)
+    return process_article(news, a.event_id, sents=a.sentences)
 
 
 # ── 2. сопоставление с компанией (детерминированно, по шаблонам) ────────────
@@ -294,10 +328,13 @@ def build_card(a: ProcessedArticle, uid: str, instruction: str | None = None, pr
         for k in ("what_happened", "why_important", "consequences", "actions", "bank_view"):
             blocks[k] = []
             for x in draft.get(k, []) or []:
-                d = _claim(x)
-                d["source_ids"] = al.full(d["source_ids"])
-                d["text"] = clean_text(d["text"])
-                blocks[k].append(Claim(**d))
+                try:     # одно утверждение не той формы (text: null, список вместо строки) не роняет всю карточку
+                    d = _claim(x)
+                    d["source_ids"] = al.full(d["source_ids"])
+                    d["text"] = clean_text(d["text"])
+                    blocks[k].append(Claim(**d))
+                except (ValueError, TypeError, AttributeError):
+                    continue
         tr.add("draft_card", t0, f"попытка {attempt}", model=meta["model"], cached=meta["cached"])
 
         # проверка 1 — кодом: дословность цитат, существование источников

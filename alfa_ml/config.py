@@ -52,6 +52,9 @@ ADMIN_TOKEN = os.environ.get("ML_ADMIN_TOKEN", "")
 # Потолок расходов на модели за 24 ч. Проверяется в llm.ask_json перед каждым живым вызовом — на всех путях
 # (разбор новости, карточка, роль, чат), а не только при построении карточек.
 BUDGET_RUB = float(os.environ.get("LLM_BUDGET_RUB_PER_DAY", "300"))
+# Новости, разобранные без модели, переразбираются фоном раз в REPARSE_EVERY_S, не больше REPARSE_BATCH за раз.
+REPARSE_EVERY_S = float(os.environ.get("REPARSE_EVERY_S", "300"))
+REPARSE_BATCH = int(os.environ.get("REPARSE_BATCH", "20"))
 
 
 def write_atomic(path: Path, text: str):

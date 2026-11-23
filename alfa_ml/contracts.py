@@ -92,6 +92,8 @@ class ProcessedArticle(BaseModel):
     countries: list[str] = []
     templates: list[TemplateHit] = []
     sentences: list[Sentence] = []
+    parsed_by: Literal["llm", "rules"] = "llm"   # rules — модель была недоступна; такую новость переразбирают позже
+    parse_note: str | None = None                # почему без модели — показывается пользователю
 
 
 # ── сопоставление с компанией ────────────────────────────────────────────────

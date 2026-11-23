@@ -142,6 +142,30 @@ def _retry_rules_card(card: Card) -> bool:
     return config.LLM_MODE == "live" and card.generated_by == "rules"
 
 
+def _reusable(old: Card | None, ctx_version) -> bool:
+    """Готовую карточку не пересобираем, если контекст тот же. Карточку, собранную без модели, пересобираем,
+    когда модель снова доступна (а новость к этому времени переразобрана — reparse_pending)."""
+    return bool(old and old.context_version == ctx_version and not _retry_rules_card(old))
+
+
+def reparse_pending(limit: int | None = None) -> dict:
+    """Новости, разобранные без модели (parsed_by = rules), — заново моделью, по своим же предложениям.
+    Модель всё ещё недоступна — новость остаётся как есть и ждёт следующего прохода."""
+    if config.LLM_MODE == "replay" or not _budget_left():
+        return {"reparsed": 0, "left": len(store.articles_parsed_by_rules())}
+    done = 0
+    for a in store.articles_parsed_by_rules(limit or config.REPARSE_BATCH):
+        b = pl.reparse(a)
+        if b.parsed_by == "rules":                 # модель снова не ответила — дальше не пытаемся в этом проходе
+            break
+        store.save_article(b)
+        done += 1
+    left = len(store.articles_parsed_by_rules())
+    if done:
+        log.info("переразобрано без модели → моделью: %s, осталось %s", done, left)
+    return {"reparsed": done, "left": left}
+
+
 def prepare(ev: AiPreparationRequested) -> tuple[dict, dict | None]:
     """→ (ответное событие completed/failed, сохранённый результат). Повтор того же request_id — тот же ответ."""
     # Both consumers can receive work for the same company. Its context and cards
@@ -248,7 +272,7 @@ def _prepare(ev: AiPreparationRequested) -> tuple[dict, dict | None]:
         failure_code = "MODEL_UNAVAILABLE"
         for m, a in chosen:
             old = store.card(f"card_{a.event_id}_{uid}")
-            if old and old.context_version == ctx_version and not _retry_rules_card(old):
+            if _reusable(old, ctx_version):
                 cards.append(old)
                 continue
             if not _budget_left():
@@ -404,6 +428,10 @@ def points(rank: float) -> int:
     return max(1, min(10, int(round(rank * config.RANK_SCALE))))
 
 
+RULES_NOTICE = ("Карточка собрана без модели: модель была недоступна. Факты и позиция банка — дословные цитаты, "
+                "последствия не оценены. Карточка будет пересобрана, когда модель снова ответит.")
+
+
 def highlight(v: ProfileView, p: Profile | None = None, position: int | None = None) -> dict:
     """Карточка в форме highlights[] из front-api.md (+ полная карточка в поле card и все входные данные в dataUsed)."""
     c = v.card
@@ -436,7 +464,10 @@ def highlight(v: ProfileView, p: Profile | None = None, position: int | None = N
         "dataUsed": data_used(c, p or (store.profile(v.profile_id) if v.profile_id else None)),
         # карточка глазами роли читателя: «что это значит для вас» и её действия (alfa_ml/roles.py); null — ещё нет
         "roleView": roles.get(c, p) if p else None,
-        "blocksOrder": v.blocks, "disclaimer": config.DISCLAIMER, "generatedBy": c.generated_by, "card": c.model_dump(mode="json"),
+        "blocksOrder": v.blocks, "disclaimer": config.DISCLAIMER, "generatedBy": c.generated_by,
+        # показать пользователю над карточкой: модель была недоступна, выводов модели здесь нет
+        "notice": RULES_NOTICE if c.generated_by == "rules" else None,
+        "card": c.model_dump(mode="json"),
     }
 
 
@@ -485,8 +516,7 @@ def regenerate(company_id: str, p: Profile, period: str = "24h", max_news: int =
     в ML (без снимка контекста). Модель недоступна или бюджет кончился — отдаётся сводка из уже построенного."""
     company, ctx_version = data.context(company_id)[0], data.context_version(company_id)
     chosen, _ = _pick(Selection(lookback_hours=PERIOD_HOURS.get(period, 24), max_news=max_news), company_id, company, p)
-    todo = [a for _, a in chosen
-            if not ((old := store.card(f"card_{a.event_id}_{company_id}")) and old.context_version == ctx_version)]
+    todo = [a for _, a in chosen if not _reusable(store.card(f"card_{a.event_id}_{company_id}"), ctx_version)]
 
     def one(a):
         if not _budget_left():
@@ -539,7 +569,7 @@ def feed(company_id: str, p: Profile, period: str = "24h", scope: str = "company
                     "rank": points(v.rank) if v else None, "rankRaw": v.rank if v else 0.0,
                     "matchScore": round(score, 3), "cardId": c.card_id if c else None,
                     "hiddenByProfile": bool(c and not v), "pinned": a.event_id in p.pinned_events,
-                    "importance": a.importance,
+                    "importance": a.importance, "parsedBy": a.parsed_by, "notice": a.parse_note,
                     "storyId": story.get(a.news_id, {}).get("story_id"), "sameEventWhy": story.get(a.news_id, {}).get("why")})
     if collapse:
         out = _collapse(out)

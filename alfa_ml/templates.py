@@ -81,6 +81,11 @@ def load_all() -> dict[str, Template]:
     return out
 
 
+def team_templates() -> list[Template]:
+    """Шаблоны команды — только они идут в общий разбор каждой новости (pipeline.process_article)."""
+    return [t for t in load_all().values() if t.author == "team"]
+
+
 def validate(text: str) -> Template:
     """Проверка шаблона перед сохранением (в т.ч. присланного пользователем): схема, выражения разбираются,
     все имена c./t./x./a. существуют."""

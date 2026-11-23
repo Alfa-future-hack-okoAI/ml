@@ -20,6 +20,7 @@ from alfa_ml import templates as tpl
 from alfa_ml.contracts import AiPreparationRequested, CollectedNews
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+log = logging.getLogger("alfa_ml.api")
 
 
 @asynccontextmanager
@@ -28,9 +29,21 @@ async def lifespan(app):
     if os.environ.get("RABBITMQ_ENABLED", "1") == "1":
         from alfa_ml import consumer
         task = asyncio.create_task(consumer.run())
+    reparse = asyncio.create_task(_reparse_loop())
     yield
+    reparse.cancel()
     if task:
         task.cancel()
+
+
+async def _reparse_loop():
+    """Новости, разобранные без модели, — заново моделью, когда она снова отвечает (service.reparse_pending)."""
+    while True:
+        await asyncio.sleep(config.REPARSE_EVERY_S)
+        try:
+            await asyncio.to_thread(service.reparse_pending)
+        except Exception:
+            log.exception("переразбор новостей без модели упал; следующий проход через %s с", config.REPARSE_EVERY_S)
 
 
 app = FastAPI(title="Альфа Око — ML-сервис", version="0.3", lifespan=lifespan,

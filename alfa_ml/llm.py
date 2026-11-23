@@ -27,6 +27,20 @@ class LLMError(RuntimeError):
     pass
 
 
+def human_reason(e: Exception) -> str:
+    """Причина отказа модели для пользователя — без стектрейса и адресов."""
+    s = str(e)
+    if "бюджет" in s or "Budget" in s:
+        return "исчерпан дневной бюджет на модели"
+    if "replay" in s:
+        return "ключа к моделям нет (режим без модели)"
+    if "истекло" in s or "Timeout" in s or "timed out" in s:
+        return "модель не ответила вовремя"
+    if "JSON" in s:
+        return "модель вернула ответ не той формы"
+    return "провайдер моделей недоступен"
+
+
 def _key(model: str, system: str, user: str) -> str:
     return hashlib.sha256(f"{model}\n{system}\n{user}".encode()).hexdigest()
 
