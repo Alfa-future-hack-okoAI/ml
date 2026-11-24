@@ -1,0 +1,9 @@
+{
+ "labeled": 54,
+ "wrong_by_judge": 26,
+ "caught": 17,
+ "correct_by_judge": 28,
+ "nulled_correct": 10,
+ "labeler": "moonshotai/kimi-k2.6",
+ "checker": "роль check (config)"
+}
