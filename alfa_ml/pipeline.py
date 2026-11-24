@@ -77,6 +77,20 @@ def process_article(news: CollectedNews, event_id: str | None = None, sents: lis
         return rules_article(news, event_id, sents, reason="модель вернула ответ не той формы")
 
 
+_NUM = re.compile(r"\d+(?:[.,]\d+)?")
+
+
+def number_in_quote(value, quote: str | None) -> bool:
+    """Число таблицы должно стоять в своей цитате: модель считала проценты в уме («−3,75 коп.» → −0,0308 %,
+    «на 10,1 коп.» → 0,083 % вместо 0,84 %; tools/eval_extract.py, 24.11). Допустимы 0 («ставку сохранили»)
+    и базисные пункты в процентных пунктах («на 25 б.п.» → −0,25)."""
+    v = abs(float(value))
+    if v == 0:
+        return True
+    nums = [float(n.replace(",", ".")) for n in _NUM.findall((quote or "").replace(" ", "").replace(" ", ""))]
+    return any(abs(v - n) < 1e-9 or abs(v * 100 - n) < 1e-9 for n in nums)
+
+
 def _hits(out: dict, store: dict, known: dict) -> list[TemplateHit]:
     hits = []
     for h in out.get("templates", []) or []:
@@ -84,6 +98,7 @@ def _hits(out: dict, store: dict, known: dict) -> list[TemplateHit]:
         if not t:
             continue
         enums = {f.name: f.values for f in t.table if f.type == "enum" and f.values}
+        numbers = {f.name for f in t.table if f.type == "number"}
         table = []
         for v in h.get("table", []) or []:
             ids = [i for i in v.get("source_ids", []) or [] if i in store]
@@ -91,6 +106,9 @@ def _hits(out: dict, store: dict, known: dict) -> list[TemplateHit]:
             val = v.get("value") if ok else None
             if v.get("name") in enums and val not in enums[v["name"]]:
                 val = None    # «mixed» вне списка значений: правила его не ждут, а story_key склеивал бы по нему
+            if v.get("name") in numbers and val is not None and (
+                    isinstance(val, bool) or not isinstance(val, (int, float)) or not number_in_quote(val, v.get("quote"))):
+                val = None    # число, которого нет в цитате, — посчитано в уме
             # значение без найденной цитаты в таблицу не берём: правила не должны срабатывать на выдумке
             table.append(TableValue(name=v.get("name", ""), value=val,
                                     source_ids=ids if ok else [], quote=v.get("quote") if ok else None))
