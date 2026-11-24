@@ -114,6 +114,12 @@ class Match(BaseModel):
 
 
 # ── карточка: событие × компания ─────────────────────────────────────────────
+class ChainLink(BaseModel):
+    """Звено цепочки косвенного последствия: «рубль слабеет» → «импортное сырьё дорожает» → «у компании импорт из Китая»."""
+    text: str
+    source_ids: list[str] = []
+
+
 class Claim(BaseModel):
     text: str
     kind: ClaimKind
@@ -121,6 +127,8 @@ class Claim(BaseModel):
     quote: str | None = None       # дословная цитата для fact/bank
     verified: bool | None = None   # цитата найдена кодом в источниках
     grounded: bool | None = None   # LLM-проверка: цитата подтверждает утверждение
+    # косвенное последствие: звенья от события к компании, у каждого свой источник; последнее — признак компании
+    chain: list[ChainLink] = []
 
 
 class Channel(BaseModel):

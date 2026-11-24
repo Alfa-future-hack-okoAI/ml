@@ -553,7 +553,9 @@ def highlight(v: ProfileView, p: Profile | None = None, position: int | None = N
             "citations": _src_out(c, all_ids),
             # каждое утверждение со своими источниками: id — те же, что в citations
             "claims": {blk: [{"text": x.text, "kind": x.kind, "sourceIds": x.source_ids, "quote": x.quote,
-                              "verified": x.verified, "grounded": x.grounded} for x in getattr(c, blk)]
+                              "verified": x.verified, "grounded": x.grounded,
+                              "chain": [{"text": link.text, "sourceIds": link.source_ids} for link in x.chain]}
+                             for x in getattr(c, blk)]
                        for blk in CLAIM_BLOCKS},
         },
         # то же событие в других СМИ: карточка по ним не строилась или скрыта в пользу этой

@@ -365,6 +365,9 @@ def build_card(a: ProcessedArticle, uid: str, instruction: str | None = None, pr
                 try:     # одно утверждение не той формы (text: null, список вместо строки) не роняет всю карточку
                     d = _claim(x)
                     d["source_ids"] = al.full(d["source_ids"])
+                    for link in d["chain"]:
+                        link["source_ids"] = al.full(link["source_ids"])
+                        link["text"] = clean_text(link["text"])
                     d["text"] = clean_text(d["text"])
                     blocks[k].append(Claim(**d))
                 except (ValueError, TypeError, AttributeError):
@@ -377,6 +380,12 @@ def build_card(a: ProcessedArticle, uid: str, instruction: str | None = None, pr
         for k, claims in blocks.items():
             for cl in claims:
                 cl.source_ids = [i for i in cl.source_ids if i in store]
+                for link in cl.chain:
+                    link.source_ids = [i for i in link.source_ids if i in store]
+                # источники звеньев — и источники вывода: так они попадают в карточку и в citations
+                cl.source_ids = list(dict.fromkeys(cl.source_ids + [i for link in cl.chain for i in link.source_ids]))
+                if why := chain_problem(cl):
+                    feedback.append(f"«{cl.text[:80]}»: цепочка — {why}")
                 if cl.kind in ("fact", "bank"):
                     cl.verified = sources.quote_found(cl.quote, cl.source_ids, store)
                     if not cl.verified:
@@ -394,7 +403,10 @@ def build_card(a: ProcessedArticle, uid: str, instruction: str | None = None, pr
         flat = [c for k in blocks for c in blocks[k]]
         try:
             used = sorted({i for c in flat for i in c.source_ids})
-            short_claims = [c.model_copy(update={"source_ids": [al.to_short.get(i, i) for i in c.source_ids]}) for c in flat]
+            short = lambda ids: [al.to_short.get(i, i) for i in ids]
+            short_claims = [c.model_copy(update={"source_ids": short(c.source_ids),
+                                                 "chain": [link.model_copy(update={"source_ids": short(link.source_ids)})
+                                                           for link in c.chain]}) for c in flat]
             verdict, meta = ask("check", sources=al.wrap([store[i] for i in used]), claims=short_claims,
                                 deadline=deadline)
             for v in verdict.get("verdicts", []):
@@ -432,8 +444,8 @@ def build_card(a: ProcessedArticle, uid: str, instruction: str | None = None, pr
                 c.kind, c.quote = "ai", None
             elif c.kind == "bank" and c.grounded is False:   # цитата есть, но пересказ из неё не следует
                 c.kind, c.quote = "ai", None
-            if c.kind == "ai" and c.grounded is False and k != "actions":
-                c.kind = "hypothesis"
+            if c.kind == "ai" and k != "actions" and (c.grounded is False or chain_problem(c)):
+                c.kind = "hypothesis"           # не подтверждено проверкой или цепочка рвётся — это предположение
                 hyp.append(c)
                 continue
             kept.append(c)
@@ -536,8 +548,27 @@ def _claim(x) -> dict:
         return {"text": x, "kind": "ai", "source_ids": []}
     kind = x.get("kind") if x.get("kind") in ("fact", "bank", "ai", "hypothesis") else "ai"
     ids = x.get("source_ids") or []
+    chain = []
+    for link in x.get("chain") or []:
+        if isinstance(link, dict) and link.get("text"):
+            li = link.get("source_ids") or []
+            chain.append({"text": str(link["text"]), "source_ids": li if isinstance(li, list) else [li]})
     return {"text": x.get("text", ""), "kind": kind, "source_ids": ids if isinstance(ids, list) else [ids],
-            "quote": x.get("quote")}
+            "quote": x.get("quote"), "chain": chain}
+
+
+def chain_problem(c: Claim) -> str | None:
+    """Цепочка косвенного последствия держится, только если у каждого звена есть источник (после того, как код
+    выбросил несуществующие id), а последнее звено опирается на признак компании (company:/user:). Иначе — что не так."""
+    if not c.chain:
+        return None
+    if len(c.chain) < 2:
+        return "в цепочке одно звено — это не цепочка"
+    if bad := [i for i, link in enumerate(c.chain, 1) if not link.source_ids]:
+        return f"у звеньев {bad} нет источника"
+    if not any(i.startswith(("company:", "user:")) for i in c.chain[-1].source_ids):
+        return "последнее звено не опирается на признак компании"
+    return None
 
 
 def new_id() -> str:
