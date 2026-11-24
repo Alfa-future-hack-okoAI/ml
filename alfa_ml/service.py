@@ -7,6 +7,7 @@ import logging
 import threading
 import time
 import uuid
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
@@ -361,13 +362,46 @@ def _result_card(result: dict, card_id: str) -> Card | None:
 
 
 # ── лента профиля: одна карточка события × компании, подача — по профилю ────
+def card_templates(card: Card) -> set[str]:
+    return {ch.template_id for ch in card.channels} or {f.name.split(":")[0] for f in card.factors}
+
+
+# Оценка карточки меняет вес её тем в профиле этого пользователя: «полезно» ×1,1, «не про мой бизнес» ×0,8,
+# в пределах 0,5–1,5. Одна оценка сдвигает ранг на 10–20 %: карточки темы опускаются, но не пропадают —
+# скрыть тему совсем пользователь может явно (mute). Остальные причины («неточный вывод», «непонятно»,
+# «нет действия», «уже знал») — о качестве карточки, а не о том, касается ли она компании: веса не меняют.
+FEEDBACK_UP, FEEDBACK_DOWN, FEEDBACK_MIN, FEEDBACK_MAX = 1.1, 0.8, 0.5, 1.5
+OFF_TOPIC = "не про мой бизнес"
+
+
+def apply_feedback(card: Card, user_id: str, p: Profile) -> Profile:
+    """Пересчитать feedback_weights профиля по ВСЕМ оценкам пользователя карточкам этой компании: повторная оценка
+    той же карточки заменяет прежнюю (store.save_feedback), поэтому множители не накапливаются."""
+    up, down = Counter(), Counter()
+    for card_id, useful, reason in store.user_feedback(user_id):
+        c = store.card(card_id)
+        if not c or c.company_id != card.company_id:
+            continue
+        for t in card_templates(c):
+            if useful:
+                up[t] += 1
+            elif reason == OFF_TOPIC:
+                down[t] += 1
+    w = {t: round(min(FEEDBACK_MAX, max(FEEDBACK_MIN, FEEDBACK_UP ** up[t] * FEEDBACK_DOWN ** down[t])), 3)
+         for t in set(up) | set(down)}
+    w = {t: v for t, v in sorted(w.items()) if v != 1.0}
+    if w == p.feedback_weights:
+        return p
+    return store.save_profile(p.model_copy(update={"feedback_weights": w, "version": p.version + 1}))
+
+
 def view(card: Card, p: Profile) -> ProfileView | None:
     if card.event_id in p.hidden_events or LEVELS[card.level] < LEVELS[p.min_level]:
         return None
-    tids = {ch.template_id for ch in card.channels} or {f.name.split(":")[0] for f in card.factors}
+    tids = card_templates(card)
     if tids and tids <= set(p.muted_templates):
         return None
-    weight = max((p.channel_weights.get(t, 1.0) for t in tids), default=1.0)
+    weight = max((p.channel_weights.get(t, 1.0) * p.feedback_weights.get(t, 1.0) for t in tids), default=1.0)
     text = " ".join(c.text for blk in (card.what_happened, card.why_important, card.consequences) for c in blk).lower()
     focus = 1.25 if any(t.lower() in text for t in p.focus_topics) else 1.0
     pinned = 10.0 if card.event_id in p.pinned_events else 0.0
@@ -453,7 +487,8 @@ def data_used(c: Card, p: Profile | None = None) -> dict:
                    "because": ch.because, "when": ch.when, "inputs": ch.inputs} for ch in c.channels],
         "matchFactors": [{"why": f.why, "weight": f.weight, "sourceIds": f.source_ids} for f in c.factors],
         "templates": sorted({f"{ch.template_id}" for ch in c.channels} | {v.template_id for v in c.event_table}),
-        "profile": ({"id": p.profile_id, "version": p.version, "weights": p.channel_weights, "focus": p.focus_topics,
+        "profile": ({"id": p.profile_id, "version": p.version, "weights": p.channel_weights,
+                     "feedbackWeights": p.feedback_weights, "focus": p.focus_topics,
                      "muted": p.muted_templates, "minLevel": p.min_level} if p else None),
         "contextVersion": c.context_version, "cardVersion": c.version, "instruction": c.instruction,
     }

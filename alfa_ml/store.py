@@ -369,6 +369,13 @@ def save_feedback(card_id: str, user_id: str, useful: bool, reason: str | None):
         _db.commit()
 
 
+def user_feedback(user_id: str) -> list[tuple[str, bool, str | None]]:
+    """Все оценки пользователя: (card_id, полезно, причина)."""
+    with _lock:
+        rows = _db.execute("select card_id, useful, reason from feedback where user_id=?", (user_id,)).fetchall()
+    return [(c, bool(u), r) for c, u, r in rows]
+
+
 def feedback_stats(since_hours: int = 24 * 30) -> dict:
     since = (datetime.now(timezone.utc) - timedelta(hours=since_hours)).isoformat()
     with _lock:

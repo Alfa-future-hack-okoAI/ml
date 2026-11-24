@@ -85,6 +85,7 @@ class FeedbackIn(BaseModel):
     userId: str
     useful: bool
     reason: str | None = None     # для «не полезно»: одна из FEEDBACK_REASONS или свой текст
+    role: str = "CEO"             # роль, под которой пользователь смотрит ленту: профиль — «<userId>:<companyId>»
 
 
 @app.post("/v1/feedback", summary="Оценка карточки пользователем: полезно / не полезно и причина (идёт в /v1/quality)",
@@ -93,7 +94,10 @@ def feedback(f: FeedbackIn):
     if not store.card(f.cardId):
         raise HTTPException(404, f"карточки {f.cardId} нет")
     store.save_feedback(f.cardId, f.userId, f.useful, (f.reason or "")[:200] or None)
-    return {"ok": True}
+    c = store.card(f.cardId)
+    p = service.apply_feedback(c, f.userId, _profile(None, f.role, c.company_id, f.userId))
+    # веса тем по оценкам — только в профиле этого пользователя (service.apply_feedback)
+    return {"ok": True, "profile": {"id": p.profile_id, "version": p.version, "feedbackWeights": p.feedback_weights}}
 
 
 @app.get("/v1/quality", summary="Мониторинг качества: проверки карточек, позиция банка, время, расход LLM, офлайн-оценка ленты",
