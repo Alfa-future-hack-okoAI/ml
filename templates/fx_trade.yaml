@@ -1,5 +1,5 @@
 id: fx_trade
-version: 1
+version: 2
 title: Курс рубля, импорт-экспорт и санкции
 description: >
   Курс рубля к доллару, евро, юаню; пошлины, таможенное регулирование, санкции, платежи за рубеж,
@@ -40,7 +40,11 @@ rules:
     because: "Торговая компания; поставщики переложат удорожание импорта в цены"
     uses: [okved_section]
 relevance:
-  - {when: "c.has_foreign_trade", weight: 0.45, why: "Компания ведёт внешнюю торговлю", uses: [has_foreign_trade]}
+  # Разделено 24.11 по разметке 474 пар (docs/quality/match_eval.md): «компания ведёт ВЭД» с весом 0,45 срабатывало на любой
+  # новости шаблона — санкции и логистика чужих стран, — и вклад правила в регрессии был отрицательным. Курс рубля для
+  # компании с ВЭД — прямой канал, вес прежний; прочие новости о ВЭД без страны-партнёра — почти без веса.
+  - {when: "c.has_foreign_trade and t.rub_move in ('weaker', 'stronger')", weight: 0.45, why: "Курс рубля меняет расчёты компании с ВЭД", uses: [has_foreign_trade]}
+  - {when: "c.has_foreign_trade and t.rub_move not in ('weaker', 'stronger')", weight: 0.05, why: "Компания ведёт внешнюю торговлю", uses: [has_foreign_trade]}
   - {when: "x.country_overlap", weight: 0.35, why: "Новость касается страны-партнёра по ВЭД", uses: [fts_countries]}
   - {when: "c.okved_section in ('G', 'C')", weight: 0.15, why: "Торговля и производство чувствительны к курсу", uses: [okved_section]}
 bank_query: курс рубля прогноз доллар юань ослабление

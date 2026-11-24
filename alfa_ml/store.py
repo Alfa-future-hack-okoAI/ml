@@ -28,6 +28,9 @@ create table if not exists responses (request_id text primary key, json text, ts
 create table if not exists role_views (card_id text, version int, role text, json text, ts text,
                                         primary key (card_id, version, role));
 create table if not exists feedback (card_id text, user_id text, useful int, reason text, ts text, primary key (card_id, user_id));
+create table if not exists summaries (summary_id text primary key, json text, ts text);
+create table if not exists chat_turns (conv text, ts text, role text, content text);
+create index if not exists chat_turns_conv on chat_turns (conv, ts);
 """)
 _lock = threading.Lock()
 _article_revision = 0
@@ -60,6 +63,43 @@ def mark(event_id: str, news_id: str, status: str, error: str | None = None):
     with _lock:
         _db.execute("insert or replace into events values (?,?,?,?,?)", (event_id, news_id, status, error, _now()))
         _db.commit()
+
+
+def save_summary(summary_id: str, body: dict):
+    """Снимок сводки: id — хэш содержимого, поэтому повтор той же сводки не плодит записей."""
+    with _lock:
+        _db.execute("insert or ignore into summaries values (?,?,?)", (summary_id, json.dumps(body, ensure_ascii=False), _now()))
+        _db.commit()
+
+
+def summary(summary_id: str) -> dict | None:
+    with _lock:
+        row = _db.execute("select json from summaries where summary_id=?", (summary_id,)).fetchone()
+    return json.loads(row[0]) if row else None
+
+
+def add_chat_turn(conv: str, role: str, content: str):
+    with _lock:
+        _db.execute("insert into chat_turns values (?,?,?,?)", (conv, _now(), role, content))
+        _db.commit()
+
+
+def chat_history(conv: str, n: int = 6) -> list[dict]:
+    """Последние n реплик разговора, старые первыми."""
+    with _lock:
+        rows = _db.execute("select role, content from chat_turns where conv=? order by ts desc, rowid desc limit ?",
+                           (conv, n)).fetchall()
+    return [{"role": r, "content": c} for r, c in reversed(rows)]
+
+
+def intake_stats(days: int = 7) -> dict:
+    """Входящие события за days дней: сколько разобрано, отклонено (и почему), повторов, ошибок обработки."""
+    since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+    with _lock:
+        by_status = dict(_db.execute("select status, count(*) from events where ts>=? group by status", (since,)).fetchall())
+        reasons = _db.execute("select error, count(*) from events where ts>=? and status='rejected' group by error "
+                              "order by count(*) desc limit 5", (since,)).fetchall()
+    return {"days": days, "by_status": by_status, "top_rejected": [{"reason": r, "count": n} for r, n in reasons]}
 
 
 def save_article(a: ProcessedArticle):
@@ -102,6 +142,14 @@ def article_counts(windows: dict[str, int], as_of: datetime) -> dict[str, int]:
                                 ((as_of - timedelta(hours=hours)).isoformat(),)).fetchone()[0]
             for period, hours in windows.items()
         }
+
+
+def articles_parsed_by_rules(limit: int | None = None) -> list[ProcessedArticle]:
+    """Новости, разобранные без модели (модель была недоступна), — свежие первыми: их переразбирает service.reparse_pending."""
+    with _lock:
+        rows = _db.execute("select json from articles where json_extract(json, '$.parsed_by')='rules' "
+                           "order by published_at desc" + (f" limit {int(limit)}" if limit else "")).fetchall()
+    return [ProcessedArticle.model_validate_json(r[0]) for r in rows]
 
 
 def save_card(c: Card, published_at: datetime | None, *, overwrite: bool = True) -> bool:
@@ -319,6 +367,13 @@ def save_feedback(card_id: str, user_id: str, useful: bool, reason: str | None):
     with _lock:
         _db.execute("insert or replace into feedback values (?,?,?,?,?)", (card_id, user_id, int(useful), reason, _now()))
         _db.commit()
+
+
+def user_feedback(user_id: str) -> list[tuple[str, bool, str | None]]:
+    """Все оценки пользователя: (card_id, полезно, причина)."""
+    with _lock:
+        rows = _db.execute("select card_id, useful, reason from feedback where user_id=?", (user_id,)).fetchall()
+    return [(c, bool(u), r) for c, u, r in rows]
 
 
 def feedback_stats(since_hours: int = 24 * 30) -> dict:

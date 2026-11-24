@@ -1,4 +1,5 @@
 """Вызов разрешённых LLM: модель по роли шага, JSON-ответ, кэш на диске, повторы, журнал расхода."""
+import contextvars
 import hashlib
 import json
 import sqlite3
@@ -27,6 +28,25 @@ class LLMError(RuntimeError):
     pass
 
 
+# Срок всей операции (карточка, ответ чата): ставит вызывающий код, ask_json не начинает попытку после него
+# и укорачивает таймаут попытки до остатка. Без срока провайдер, который тормозит, держал карточку до ~9,5 мин.
+op_deadline: contextvars.ContextVar[float | None] = contextvars.ContextVar("llm_deadline", default=None)
+
+
+def human_reason(e: Exception) -> str:
+    """Причина отказа модели для пользователя — без стектрейса и адресов."""
+    s = str(e)
+    if "бюджет" in s or "Budget" in s:
+        return "исчерпан дневной бюджет на модели"
+    if "replay" in s:
+        return "ключа к моделям нет (режим без модели)"
+    if "истекло" in s or "Timeout" in s or "timed out" in s:
+        return "модель не ответила вовремя"
+    if "JSON" in s:
+        return "модель вернула ответ не той формы"
+    return "провайдер моделей недоступен"
+
+
 def _key(model: str, system: str, user: str) -> str:
     return hashlib.sha256(f"{model}\n{system}\n{user}".encode()).hexdigest()
 
@@ -51,11 +71,16 @@ def ask_json(role: str, system: str, user: str, *, retries: int = 3,
         return json.loads(row[0]), {"model": model, "cached": True, "cost": 0.0}
     if config.LLM_MODE == "replay":
         raise LLMError("ключа к моделям нет: режим replay, доступны только ответы из снапшота")
+    if config.BUDGET_RUB > 0 and spent_today() > config.BUDGET_RUB:   # 0 — без потолка ML; чат и POST /v1/news открыты наружу: без этой проверки они тратили без потолка
+        raise LLMError(f"дневной бюджет LLM {config.BUDGET_RUB:.0f} ₽ исчерпан")
     last = None
+    # срок операции: явный параметр (подготовка Account-Service) или op_deadline (карточка, чат) — какой раньше
+    end = min((d for d in (deadline, op_deadline.get()) if d is not None), default=None)
     for attempt in range(1, retries + 1):
-        timeout = REQUEST_TIMEOUT_SECONDS if deadline is None else min(REQUEST_TIMEOUT_SECONDS, deadline - time.monotonic())
-        if timeout <= 0:
-            raise LLMError(f"{model}: время на генерацию истекло") from last
+        left = (end - time.monotonic()) if end else None
+        if left is not None and left < 3:
+            raise LLMError(f"{model}: время на генерацию истекло" + (f" ({type(last).__name__})" if last else ""))
+        timeout = min(REQUEST_TIMEOUT_SECONDS, config.LLM_TIMEOUTS.get(role, config.LLM_TIMEOUTS["default"]), left or 10**6)
         try:
             t = time.time()
             r = _client.chat.completions.create(
@@ -77,7 +102,7 @@ def ask_json(role: str, system: str, user: str, *, retries: int = 3,
             if attempt == retries or "Budget has been exceeded" in str(e):
                 break
             delay = 3 * attempt
-            if deadline is not None and time.monotonic() + delay >= deadline:
+            if end is not None and time.monotonic() + delay >= end:
                 break
             time.sleep(delay)
     raise LLMError(f"{model}: {type(last).__name__}: {str(last)[:300]}")

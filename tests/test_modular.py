@@ -621,7 +621,7 @@ def test_chat_retry_waits_for_running_answer(monkeypatch):
 
     calls = []
 
-    def slow_chat(company_id, p, message, card_id=None):
+    def slow_chat(company_id, p, message, card_id=None, history=None):
         calls.append(message)
         time.sleep(0.5)
         return {"content": "ответ", "trace": []}

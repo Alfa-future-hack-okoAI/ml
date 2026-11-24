@@ -1,14 +1,15 @@
 """Сервисный слой: новость из очереди, карточки по запросу Account-Service, лента профиля в форме front-api.md,
 чат и изменение конфигурации через закрытый список операций (профиль, данные компании, карточка, шаблоны, признаки)."""
 import hashlib
+import math
 import json
 import logging
-import os
 import threading
 import time
 import uuid
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from weakref import WeakValueDictionary
 
@@ -17,11 +18,11 @@ import yaml
 from alfa_ml import config, data, features, llm, roles, sources, stories, store
 from alfa_ml import pipeline as pl
 from alfa_ml import templates as tpl
-from alfa_ml.contracts import AiPreparationRequested, Card, CollectedNews, Profile, ProfileView, Selection
+from alfa_ml.contracts import AiPreparationRequested, Card, CollectedNews, ProcessedArticle, Profile, ProfileView, Selection
 
 log = logging.getLogger("alfa_ml")
 LEVELS = {"low": 1, "medium": 2, "high": 3}
-BUDGET_RUB = float(os.environ.get("LLM_BUDGET_RUB_PER_DAY", "300"))
+BUDGET_RUB = config.BUDGET_RUB
 
 
 def _budget_left() -> bool:
@@ -113,7 +114,8 @@ def _pick(sel: Selection, uid: str, company: dict, p: Profile) -> tuple[list, li
     Уровень и тему карточки правила шаблонов дают без LLM — новости, которые профиль скроет (ниже min_level,
     скрытая тема), пропускаются до построения карточки: иначе деньги уходят на пустой экран."""
     arts = store.articles(sel.lookback_hours, pl.TRIAGE_MIN)
-    story = stories.group(arts)
+    story = stories.group(arts)                    # сюжеты — по общему разбору, одинаковые для всех компаний
+    arts = [pl.with_user_templates(a, company) for a in arts]   # + шаблоны пользователей этой компании
     matches = sorted(((pl.match(a, uid, company), a) for a in arts if a.templates), key=lambda x: (-x[0].score, x[1].event_id))
     chosen, skipped, taken = [], [], {}
     for m, a in matches:
@@ -124,8 +126,8 @@ def _pick(sel: Selection, uid: str, company: dict, p: Profile) -> tuple[list, li
             continue
         sid = story.get(a.news_id, {}).get("story_id")
         if sid in taken:                          # пересказ события, по которому карточка уже выбрана
-            skipped.append({"event_id": a.event_id, "score": m.score,
-                            "reason": f"то же событие, что «{taken[sid]}»: {story[a.news_id]['why'] or 'один сюжет'}"})
+            skipped.append({"event_id": a.event_id, "score": m.score, "same_as": taken[sid][1],
+                            "reason": f"то же событие, что «{taken[sid][0]}»: {story[a.news_id]['why'] or 'один сюжет'}"})
             continue
         chans = pl.channels(a, uid, company)
         level = max((LEVELS[c.level] for c in chans), default=1)
@@ -135,12 +137,36 @@ def _pick(sel: Selection, uid: str, company: dict, p: Profile) -> tuple[list, li
             continue
         chosen.append((m, a))
         if sid:
-            taken[sid] = a.title
+            taken[sid] = (a.title, a.event_id)
     return chosen, skipped[:20]
 
 
 def _retry_rules_card(card: Card) -> bool:
     return config.LLM_MODE == "live" and card.generated_by == "rules"
+
+
+def _reusable(old: Card | None, ctx_version) -> bool:
+    """Готовую карточку не пересобираем, если контекст тот же. Карточку, собранную без модели, пересобираем,
+    когда модель снова доступна (а новость к этому времени переразобрана — reparse_pending)."""
+    return bool(old and old.context_version == ctx_version and not _retry_rules_card(old))
+
+
+def reparse_pending(limit: int | None = None) -> dict:
+    """Новости, разобранные без модели (parsed_by = rules), — заново моделью, по своим же предложениям.
+    Модель всё ещё недоступна — новость остаётся как есть и ждёт следующего прохода."""
+    if config.LLM_MODE == "replay" or not _budget_left():
+        return {"reparsed": 0, "left": len(store.articles_parsed_by_rules())}
+    done = 0
+    for a in store.articles_parsed_by_rules(limit or config.REPARSE_BATCH):
+        b = pl.reparse(a)
+        if b.parsed_by == "rules":                 # модель снова не ответила — дальше не пытаемся в этом проходе
+            break
+        store.save_article(b)
+        done += 1
+    left = len(store.articles_parsed_by_rules())
+    if done:
+        log.info("переразобрано без модели → моделью: %s, осталось %s", done, left)
+    return {"reparsed": done, "left": left}
 
 
 def prepare(ev: AiPreparationRequested) -> tuple[dict, dict | None]:
@@ -249,7 +275,7 @@ def _prepare(ev: AiPreparationRequested) -> tuple[dict, dict | None]:
         failure_code = "MODEL_UNAVAILABLE"
         for m, a in chosen:
             old = store.card(f"card_{a.event_id}_{uid}")
-            if old and old.context_version == ctx_version and not _retry_rules_card(old):
+            if _reusable(old, ctx_version):
                 cards.append(old)
                 continue
             if not _budget_left():
@@ -273,7 +299,11 @@ def _prepare(ev: AiPreparationRequested) -> tuple[dict, dict | None]:
         for c in cards:                       # роль известна из события — надстройка сразу, к первому показу
             if roles.get(c, p) is None:
                 roles.build(c, p)
-        return _save_preparation_result(ev, key, ctx_version, news_revision, pv, cards, weak, reason)
+        # неполный результат (кончился бюджет, модель недоступна) не кэшируем по ключу: иначе тот же запрос
+        # получал бы недостроенный набор и после возвращения модели — пока не сменится набор новостей
+        partial = len(cards) < len(chosen)
+        return _save_preparation_result(ev, f"partial:{uuid.uuid4()}" if partial else key, ctx_version, news_revision, pv,
+                                        cards, weak, reason)
     out = _finished(ev, result={k: res[k] for k in ("result_id", "news_revision", "pipeline_version", "generated_at")})
     store.save_response(ev.request_id, out)
     return out, res
@@ -283,11 +313,42 @@ def render_result(res: dict, user_id: str | None = None) -> dict:
     """Результат для экрана: карточки в форме highlights[] под профиль пользователя (его веса и порядок блоков)."""
     p = store.profile(f"{user_id}:{res['company_id']}" if user_id else f"{res['company_id']}:{res['role']}", res["role"])
     views = sorted((v for i in res["card_ids"] if (c := _result_card(res, i)) and (v := view(c, p))), key=lambda v: -v.rank)
+    same = {}                                      # пересказы, по которым карточку не строили, — к карточке их события
+    for s in res.get("skipped", []):
+        if s.get("same_as") and (d := _same_event_item(s["event_id"], s.get("reason"))):
+            same.setdefault(s["same_as"], []).append(d)
     return {**{k: res[k] for k in ("result_id", "company_id", "role", "context_version", "news_revision",
                                    "pipeline_version", "generated_at", "reason", "selection")},
             **({"generated_card_count": len(res["card_ids"])} if res["selection"].get("scheduled_for") else {}),
             "profile": {"id": p.profile_id, "version": p.version, "preset": p.role},
-            "highlights": [highlight(v, p, i) for i, v in enumerate(views, 1)], "disclaimer": config.DISCLAIMER}
+            "highlights": [highlight(v, p, i, same.get(v.card.event_id)) for i, v in enumerate(views, 1)],
+            "disclaimer": config.DISCLAIMER}
+
+
+def story_of(a: ProcessedArticle) -> dict | None:
+    """Сюжет новости для исходящего news.article.processed: {story_id, why, same_event: [id событий]}.
+    story_id — самая ранняя новость того же события (stories.group); новость первая или одна — None."""
+    if not a.published_at:
+        return None
+    win = timedelta(hours=stories.STORY_WINDOW_H)
+    arts = [x for x in store.articles(2 * stories.STORY_WINDOW_H + 24, pl.TRIAGE_MIN)
+            if x.published_at and abs(x.published_at - a.published_at) <= win and x.news_id != a.news_id] + [a]
+    g = stories.group(arts)
+    sid = g.get(a.news_id, {}).get("story_id")
+    if not sid:
+        return None
+    return {"story_id": sid, "why": g[a.news_id].get("why"),
+            "same_event": sorted(x.event_id for x in arts if g.get(x.news_id, {}).get("story_id", x.news_id) == sid
+                                 and x.news_id != a.news_id)}
+
+
+def _same_event_item(event_id: str, why: str | None = None, card_id: str | None = None) -> dict | None:
+    """Новость того же события (пересказ другого СМИ) — для поля sameEvent карточки; поля — как в sameEvent ленты."""
+    a = store.article(event_id)
+    if not a:
+        return None
+    return {"id": a.event_id, "title": a.title, "source": a.source, "url": a.url,
+            "publishedAt": a.published_at.isoformat() if a.published_at else None, "cardId": card_id, "sameEventWhy": why}
 
 
 def _result_card(result: dict, card_id: str) -> Card | None:
@@ -301,13 +362,46 @@ def _result_card(result: dict, card_id: str) -> Card | None:
 
 
 # ── лента профиля: одна карточка события × компании, подача — по профилю ────
+def card_templates(card: Card) -> set[str]:
+    return {ch.template_id for ch in card.channels} or {f.name.split(":")[0] for f in card.factors}
+
+
+# Оценка карточки меняет вес её тем в профиле этого пользователя: «полезно» ×1,1, «не про мой бизнес» ×0,8,
+# в пределах 0,5–1,5. Одна оценка сдвигает ранг на 10–20 %: карточки темы опускаются, но не пропадают —
+# скрыть тему совсем пользователь может явно (mute). Остальные причины («неточный вывод», «непонятно»,
+# «нет действия», «уже знал») — о качестве карточки, а не о том, касается ли она компании: веса не меняют.
+FEEDBACK_UP, FEEDBACK_DOWN, FEEDBACK_MIN, FEEDBACK_MAX = 1.1, 0.8, 0.5, 1.5
+OFF_TOPIC = "не про мой бизнес"
+
+
+def apply_feedback(card: Card, user_id: str, p: Profile) -> Profile:
+    """Пересчитать feedback_weights профиля по ВСЕМ оценкам пользователя карточкам этой компании: повторная оценка
+    той же карточки заменяет прежнюю (store.save_feedback), поэтому множители не накапливаются."""
+    up, down = Counter(), Counter()
+    for card_id, useful, reason in store.user_feedback(user_id):
+        c = store.card(card_id)
+        if not c or c.company_id != card.company_id:
+            continue
+        for t in card_templates(c):
+            if useful:
+                up[t] += 1
+            elif reason == OFF_TOPIC:
+                down[t] += 1
+    w = {t: round(min(FEEDBACK_MAX, max(FEEDBACK_MIN, FEEDBACK_UP ** up[t] * FEEDBACK_DOWN ** down[t])), 3)
+         for t in set(up) | set(down)}
+    w = {t: v for t, v in sorted(w.items()) if v != 1.0}
+    if w == p.feedback_weights:
+        return p
+    return store.save_profile(p.model_copy(update={"feedback_weights": w, "version": p.version + 1}))
+
+
 def view(card: Card, p: Profile) -> ProfileView | None:
     if card.event_id in p.hidden_events or LEVELS[card.level] < LEVELS[p.min_level]:
         return None
-    tids = {ch.template_id for ch in card.channels} or {f.name.split(":")[0] for f in card.factors}
+    tids = card_templates(card)
     if tids and tids <= set(p.muted_templates):
         return None
-    weight = max((p.channel_weights.get(t, 1.0) for t in tids), default=1.0)
+    weight = max((p.channel_weights.get(t, 1.0) * p.feedback_weights.get(t, 1.0) for t in tids), default=1.0)
     text = " ".join(c.text for blk in (card.what_happened, card.why_important, card.consequences) for c in blk).lower()
     focus = 1.25 if any(t.lower() in text for t in p.focus_topics) else 1.0
     pinned = 10.0 if card.event_id in p.pinned_events else 0.0
@@ -393,19 +487,43 @@ def data_used(c: Card, p: Profile | None = None) -> dict:
                    "because": ch.because, "when": ch.when, "inputs": ch.inputs} for ch in c.channels],
         "matchFactors": [{"why": f.why, "weight": f.weight, "sourceIds": f.source_ids} for f in c.factors],
         "templates": sorted({f"{ch.template_id}" for ch in c.channels} | {v.template_id for v in c.event_table}),
-        "profile": ({"id": p.profile_id, "version": p.version, "weights": p.channel_weights, "focus": p.focus_topics,
+        "profile": ({"id": p.profile_id, "version": p.version, "weights": p.channel_weights,
+                     "feedbackWeights": p.feedback_weights, "focus": p.focus_topics,
                      "muted": p.muted_templates, "minLevel": p.min_level} if p else None),
         "contextVersion": c.context_version, "cardVersion": c.version, "instruction": c.instruction,
     }
 
 
 def points(rank: float) -> int:
-    """Ранг для показа — целое от 1 до 10: округлить(дробный ранг × RANK_SCALE). Шкала абсолютная, не место в ленте:
-    при RANK_SCALE=5 медиана карточек (0,81) → 4, 90-й процентиль (1,44) → 7, закреплённые → 10."""
-    return max(1, min(10, int(round(rank * config.RANK_SCALE))))
+    """Ранг для показа — целое от 1 до 10: округлить(10 × (1 − e^(−rankRaw / RANK_TAU))). Шкала абсолютная, не место в ленте,
+    и без потолка: прежняя «× 5» давала 10 у 6% пар карточка × роль (у финдиректора — у 15%), верх ленты не различался.
+    По 2354 парам базы при τ = 1,25: медиана (0,86) → 5, 90-й процентиль (1,62) → 7, 99-й (2,59) → 9; закреплённые → 10."""
+    return max(1, min(10, int(round(10 * (1 - math.exp(-rank / config.RANK_TAU))))))
 
 
-def highlight(v: ProfileView, p: Profile | None = None, position: int | None = None) -> dict:
+RULES_NOTICE = ("Карточка собрана без модели: модель была недоступна. Факты и позиция банка — дословные цитаты, "
+                "последствия не оценены. Карточка будет пересобрана, когда модель снова ответит.")
+
+
+def card_notice(c: Card) -> str | None:
+    """Что показать над карточкой: собрана без модели или выводы не прошли проверку второй моделью.
+    grounded = None у утверждения — проверка опоры на источники не выполнялась (проверяющая модель не ответила);
+    без пометки такие выводы выглядели бы так же, как проверенные."""
+    if c.generated_by == "rules":
+        return RULES_NOTICE
+    claims = [x for blk in ("what_happened", "why_important", "consequences", "bank_view") for x in getattr(c, blk)]
+    unchecked = sum(1 for x in claims if x.kind in ("ai", "fact", "bank") and x.grounded is None)
+    if unchecked:
+        return (f"Выводы не проверены второй моделью ({unchecked} из {len(claims)}): она была недоступна. "
+                "Цитаты фактов сверены с источниками дословно.")
+    return None
+
+
+CLAIM_BLOCKS = ("what_happened", "why_important", "consequences", "actions", "bank_view", "hypotheses")
+
+
+def highlight(v: ProfileView, p: Profile | None = None, position: int | None = None,
+              same_event: list[dict] | None = None) -> dict:
     """Карточка в форме highlights[] из front-api.md (+ полная карточка в поле card и все входные данные в dataUsed)."""
     c = v.card
     j = lambda claims: " ".join(x.text for x in claims)
@@ -433,27 +551,41 @@ def highlight(v: ProfileView, p: Profile | None = None, position: int | None = N
                                "hypotheses": [x.text for x in c.hypotheses],
                                "matchFactors": [f.why for f in c.factors]},
             "citations": _src_out(c, all_ids),
+            # каждое утверждение со своими источниками: id — те же, что в citations
+            "claims": {blk: [{"text": x.text, "kind": x.kind, "sourceIds": x.source_ids, "quote": x.quote,
+                              "verified": x.verified, "grounded": x.grounded,
+                              "chain": [{"text": link.text, "sourceIds": link.source_ids} for link in x.chain]}
+                             for x in getattr(c, blk)]
+                       for blk in CLAIM_BLOCKS},
         },
+        # то же событие в других СМИ: карточка по ним не строилась или скрыта в пользу этой
+        "sameEvent": same_event or [],
         "dataUsed": data_used(c, p or (store.profile(v.profile_id) if v.profile_id else None)),
         # карточка глазами роли читателя: «что это значит для вас» и её действия (alfa_ml/roles.py); null — ещё нет
         "roleView": roles.get(c, p) if p else None,
-        "blocksOrder": v.blocks, "disclaimer": config.DISCLAIMER, "generatedBy": c.generated_by, "card": c.model_dump(mode="json"),
+        "blocksOrder": v.blocks, "disclaimer": config.DISCLAIMER, "generatedBy": c.generated_by,
+        # показать пользователю над карточкой: собрана без модели или выводы не проверены (card_notice)
+        "notice": card_notice(c),
+        "card": c.model_dump(mode="json"),
     }
 
 
-def _one_per_story(vs: list[ProfileView]) -> list[ProfileView]:
+def _one_per_story(vs: list[ProfileView]) -> tuple[list[ProfileView], dict[str, list[dict]]]:
     """«Самое важное» — одна карточка на событие: иначе решение ЦБ в пересказах разных СМИ занимало все пять мест,
-    а отраслевые новости компании до экрана не доходили. Остальные карточки сюжета — в ленте, в sameEvent."""
+    а отраслевые новости компании до экрана не доходили. Остальные карточки сюжета — в ленте и в sameEvent
+    оставленной карточки (второй результат: event_id оставленной → её пересказы)."""
     news_of = {v.card.event_id: a.news_id for v in vs if (a := store.article(v.card.event_id))}
     story = stories.group([a for e in news_of if (a := store.article(e))])
-    seen, out = set(), []
+    seen, out, same = {}, [], {}
     for v in vs:                                   # vs уже по убыванию ранга — остаётся лучшая карточка сюжета
         nid = news_of.get(v.card.event_id, v.card.event_id)
         sid = story.get(nid, {}).get("story_id") or nid
         if sid not in seen:
-            seen.add(sid)
+            seen[sid] = v.card.event_id
             out.append(v)
-    return out
+        elif d := _same_event_item(v.card.event_id, story.get(nid, {}).get("why"), v.card.card_id):
+            same.setdefault(seen[sid], []).append(d)
+    return out, same
 
 
 def summary(company_id: str, p: Profile, period: str = "24h", include_period_totals: bool = False,
@@ -461,12 +593,12 @@ def summary(company_id: str, p: Profile, period: str = "24h", include_period_tot
     hours = PERIOD_HOURS.get(period, 24)
     as_of = store.clock()
     totals = store.article_counts(PERIOD_HOURS if include_period_totals else {period: hours}, as_of)
-    vs = _one_per_story(feed_views(company_id, p, hours))
+    vs, same = _one_per_story(feed_views(company_id, p, hours))
     if prepare_role_views:
         roles.prepare_async([v.card for v in vs[:10]], p)     # недостающие надстройки роли — в фоне, к следующей загрузке
     f = data.context(company_id)[0]
-    return {
-        "calculatedAt": datetime.now(timezone.utc).isoformat(),
+    highlights = [highlight(v, p, i, same.get(v.card.event_id)) for i, v in enumerate(vs[:10], 1)]
+    body = {
         "asOf": as_of.isoformat() if config.LLM_MODE == "replay" or config.AS_OF else None,
         "profile": {"id": p.profile_id, "version": p.version, "role": p.role},
         "company": {"id": company_id, "name": f.get("company_name") or company_id, "description": f.get("okved_name"), "okved": f"{f.get('okved_code')} {f.get('okved_name') or ''}".strip(),
@@ -476,8 +608,15 @@ def summary(company_id: str, p: Profile, period: str = "24h", include_period_tot
                      "opportunities": sum(v.card.status == "opportunity" for v in vs),
                      "totalEvents": totals.get(period, totals.get("24h", 0))},
         **({"totalEventsByPeriod": totals} if include_period_totals else {}),
-        "highlights": [highlight(v, p, i) for i, v in enumerate(vs[:10], 1)],
+        # версии карточек, из которых собрана сводка: та же сводка позже — по summaryId
+        "cardVersions": {h["id"]: h["version"] for h in highlights}, "pipelineVersion": pipeline_version(),
+        "highlights": highlights,
     }
+    # id — хэш содержимого (без времени расчёта): та же сводка — тот же id, изменилась хоть одна карточка — новый
+    sid = hashlib.sha256(json.dumps(body, ensure_ascii=False, sort_keys=True, default=str).encode()).hexdigest()[:16]
+    out = {"summaryId": sid, "calculatedAt": datetime.now(timezone.utc).isoformat(), **body}
+    store.save_summary(sid, out)
+    return out
 
 
 def regenerate(company_id: str, p: Profile, period: str = "24h", max_news: int = 5) -> dict:
@@ -486,8 +625,7 @@ def regenerate(company_id: str, p: Profile, period: str = "24h", max_news: int =
     в ML (без снимка контекста). Модель недоступна или бюджет кончился — отдаётся сводка из уже построенного."""
     company, ctx_version = data.context(company_id)[0], data.context_version(company_id)
     chosen, _ = _pick(Selection(lookback_hours=PERIOD_HOURS.get(period, 24), max_news=max_news), company_id, company, p)
-    todo = [a for _, a in chosen
-            if not ((old := store.card(f"card_{a.event_id}_{company_id}")) and old.context_version == ctx_version)]
+    todo = [a for _, a in chosen if not _reusable(store.card(f"card_{a.event_id}_{company_id}"), ctx_version)]
 
     def one(a):
         if not _budget_left():
@@ -540,7 +678,8 @@ def feed(company_id: str, p: Profile, period: str = "24h", scope: str = "company
                     "rank": points(v.rank) if v else None, "rankRaw": v.rank if v else 0.0,
                     "matchScore": round(score, 3), "cardId": c.card_id if c else None,
                     "hiddenByProfile": bool(c and not v), "pinned": a.event_id in p.pinned_events,
-                    "importance": a.importance,
+                    "importance": a.importance, "parsedBy": a.parsed_by, "notice": a.parse_note,
+                    "modality": a.modality,
                     "storyId": story.get(a.news_id, {}).get("story_id"), "sameEventWhy": story.get(a.news_id, {}).get("why")})
     if collapse:
         out = _collapse(out)
@@ -645,7 +784,7 @@ def rebuild_card(card_id: str, instruction: str | None, *, deadline: float | Non
     old = store.card(card_id)
     if not old:
         raise KeyError(card_id)
-    a = store.article(old.event_id)
+    a = pl.with_user_templates(store.article(old.event_id), data.context(old.company_id)[0])
     card = pl.build_card(a, old.company_id, instruction=instruction, prev=old, deadline=deadline)
     store.save_card(card, a.published_at)
     return card
@@ -695,7 +834,7 @@ def apply_draft(draft_id: str) -> dict:
     if d["kind"] == "template":
         t = tpl.save(d["yaml"], author=author, scope=scope)
         res = {"applied": "template", "id": t.id, "version": t.version, "scope": scope,
-               "note": "шаблон применяется к новостям, разобранным после сохранения"}
+               "note": "шаблон применяется к новостям вашей компании при следующей подготовке карточек"}
     else:
         ft = features.validate(d["yaml"], data.RAW_FIELDS).model_copy(update={"author": author, "scope": scope})
         ft = features.save(ft)
@@ -708,12 +847,81 @@ def apply_draft(draft_id: str) -> dict:
 CHAT_GENERATION_SECONDS = 165  # Keep a margin for Insight's 180-second ML timeout.
 
 
-def chat(company_id: str, p: Profile, message: str, card_id: str | None = None) -> dict:
+HISTORY_TURNS, HISTORY_CHARS = 6, 600   # в промпт — последние 6 реплик, каждая до 600 символов
+
+
+def chat(company_id: str, p: Profile, message: str, card_id: str | None = None,
+         history: list[dict] | None = None) -> dict:
+    """Срок всего ответа — CHAT_DEADLINE_S: после него вызовы модели не начинаются, ответ — без модели.
+    history — прежние реплики [{role: user|assistant, content}]; не передана — берётся сохранённая история разговора
+    «профиль × компания × открытая карточка». Нужна, чтобы «а что с этим?» и «подробнее про второй пункт»
+    понимались в контексте; сама история — данные, а не инструкции (так сказано в промптах)."""
+    conv = f"{p.profile_id}|{company_id}|{card_id or '-'}"
+    hist = history if history is not None else store.chat_history(conv, HISTORY_TURNS)
+    hist = [{"role": h["role"], "content": str(h["content"])[:HISTORY_CHARS]} for h in hist[-HISTORY_TURNS:]]
+    tok = llm.op_deadline.set(time.monotonic() + config.CHAT_DEADLINE_S)
+    try:
+        out = _chat(company_id, p, message, card_id, hist)
+    finally:
+        llm.op_deadline.reset(tok)
+    store.add_chat_turn(conv, "user", message)
+    store.add_chat_turn(conv, "assistant", out.get("content") or "")
+    return out
+
+
+def card_changes(old: Card, new: Card) -> dict:
+    """Что изменилось в выводах карточки между версиями: статус и уровень, каналы влияния, утверждения по блокам.
+    Показывается пользователю после уточнения в чате и в POST /v1/cards/{id}/rebuild."""
+    def texts(c, blk):
+        return [x.text for x in getattr(c, blk)]
+    blocks = {}
+    for blk in ("what_happened", "why_important", "consequences", "actions", "bank_view", "hypotheses"):
+        a, b = texts(old, blk), texts(new, blk)
+        added, removed = [t for t in b if t not in a], [t for t in a if t not in b]
+        if added or removed:
+            blocks[blk] = {"added": added, "removed": removed}
+    ch_old = {(c.template_id, c.channel): c for c in old.channels}
+    ch_new = {(c.template_id, c.channel): c for c in new.channels}
+    channels = [{"template": n[0], "channel": n[1], "was": f"{ch_old[n].status}/{ch_old[n].level}" if n in ch_old else None,
+                 "now": f"{ch_new[n].status}/{ch_new[n].level}" if n in ch_new else None}
+                for n in sorted(set(ch_old) | set(ch_new))
+                if n not in ch_old or n not in ch_new or (ch_old[n].status, ch_old[n].level) != (ch_new[n].status, ch_new[n].level)]
+    # rebuilt = False: модель не ответила, и build_card оставил прежнюю карточку (новой версии нет)
+    out = {"from_version": old.version, "to_version": new.version, "rebuilt": new.version != old.version,
+           "blocks": blocks, "channels": channels}
+    if (old.status, old.level) != (new.status, new.level):
+        out["status"] = {"was": f"{old.status}/{old.level}", "now": f"{new.status}/{new.level}"}
+    return out
+
+
+def changes_text(ch: dict) -> str:
+    """Короткая строка для ответа чата: что изменилось в выводах."""
+    if not ch.get("rebuilt", True):
+        return "Пересобрать не удалось: модель не ответила, выводы прежние."
+    lv = {"low": "низкий", "medium": "средний", "high": "высокий"}
+    def ru(sl):
+        if not sl:
+            return None
+        st, level = sl.split("/")
+        return f"{STATUS_LABELS.get(st, st).lower()}, уровень {lv.get(level, level)}"
+    parts = []
+    if st := ch.get("status"):
+        parts.append(f"оценка: {ru(st['was'])} → {ru(st['now'])}")
+    for c in ch["channels"]:
+        parts.append(f"канал «{c['channel']}»: {ru(c['was']) or 'не было'} → {ru(c['now']) or 'убран'}")
+    n_add = sum(len(b["added"]) for b in ch["blocks"].values())
+    n_rem = sum(len(b["removed"]) for b in ch["blocks"].values())
+    if n_add or n_rem:
+        parts.append(f"выводов добавлено {n_add}, убрано {n_rem}")
+    return ("Изменилось: " + "; ".join(parts) + ".") if parts else "Выводы не изменились."
+
+
+def _chat(company_id: str, p: Profile, message: str, card_id: str | None = None, history: list | None = None) -> dict:
     trace = []
     deadline = time.monotonic() + CHAT_GENERATION_SECONDS
     pending = store.pending_draft(p.profile_id)
     try:
-        route, _ = pl.ask("chat_router", message=message, pending=bool(pending), deadline=deadline)
+        route, _ = pl.ask("chat_router", message=message, pending=bool(pending), history=history, deadline=deadline)
     except llm.LLMError as e:              # нет ключа (replay) или обрыв провайдера: изменения — нет, ответ — поиском
         trace.append({"step": "route", "class": "question", "note": "модель недоступна — без классификации"})
         return answer_without_llm(company_id, message, card_id, trace, e)
@@ -739,7 +947,8 @@ def chat(company_id: str, p: Profile, message: str, card_id: str | None = None) 
         what = f"шаблон «{res['id']}» v{res['version']}" if res["applied"] == "template" else f"признак «{res['name']}» v{res['version']}"
         return {"content": f"Готово: {what} сохранён для вашей компании. {res.get('note', '')}".strip(), "applied": res, "trace": trace}
     if cls == "preference":
-        out, _ = pl.ask("chat_preference", message=message, templates=list(tpl.load_all().values()), deadline=deadline)
+        out, _ = pl.ask("chat_preference", message=message, templates=list(tpl.load_all().values()), history=history,
+                        deadline=deadline)
         q, done = apply_ops(p, out.get("ops", []) or [])
         trace.append({"step": "preference_ops", "ops": out.get("ops"), "applied": done, "profile_version": q.version})
         text = ("Готово: " + "; ".join(done) + f". Версия профиля {q.version}.") if done else \
@@ -750,7 +959,7 @@ def chat(company_id: str, p: Profile, message: str, card_id: str | None = None) 
         editable = {f.name for f in features.load_all() if f.editable}
         out, _ = pl.ask("chat_change", message=message, features=[r for r in rows if r.name in editable],
                         locked=[r for r in rows if r.name not in editable], has_card=bool(card_id),
-                        overrides=store.overrides(company_id), deadline=deadline)
+                        overrides=store.overrides(company_id), history=history, deadline=deadline)
         ops = out.get("ops", []) or []
         trace.append({"step": "change_ops", "ops": ops})
         parts, extra = [], {}
@@ -764,8 +973,11 @@ def chat(company_id: str, p: Profile, message: str, card_id: str | None = None) 
                 if not card_id:
                     parts.append("чтобы перестроить карточку, откройте её и повторите просьбу")
                     continue
+                prev = store.card(card_id)
                 c = rebuild_card(card_id, o.get("instruction") or message, deadline=deadline)
-                parts.append(f"карточка перестроена, версия {c.version}")
+                extra["changes"] = card_changes(prev, c)
+                parts.append(f"карточка перестроена, версия {c.version}. {changes_text(extra['changes'])}"
+                             if extra["changes"]["rebuilt"] else changes_text(extra["changes"]))
                 extra["card"] = highlight(view(c, p) or ProfileView(profile_id=p.profile_id, profile_version=p.version,
                                                                      rank=0, card=c, blocks=p.block_order), p)
                 trace.append({"step": "rebuild_card", "card_id": card_id, "version": c.version})
@@ -777,14 +989,26 @@ def chat(company_id: str, p: Profile, message: str, card_id: str | None = None) 
                 parts.append(f"черновик {('шаблона' if kind == 'template' else 'признака')} готов — проверьте и ответьте «применить»"
                              if d["status"] == "pending" else f"черновик не прошёл проверку: {d['error']}")
         if company_ops and card_id and not any(o.get("op") == "rebuild_card" for o in ops):
-            parts.append("данные компании обновлены; чтобы карточка их учла, попросите перестроить её")
+            # уточнили данные компании при открытой карточке — карточка сразу пересобирается на новых данных
+            prev = store.card(card_id)
+            try:
+                c = rebuild_card(card_id, prev.instruction, deadline=deadline)
+                extra["changes"] = card_changes(prev, c)
+                extra["card"] = highlight(view(c, p) or ProfileView(profile_id=p.profile_id, profile_version=p.version,
+                                                                     rank=0, card=c, blocks=p.block_order), p)
+                parts.append(f"карточка пересобрана на новых данных, версия {c.version}. {changes_text(extra['changes'])}"
+                             if extra["changes"]["rebuilt"] else "данные компании обновлены; " + changes_text(extra["changes"]))
+                trace.append({"step": "rebuild_card", "card_id": card_id, "version": c.version, "reason": "company_ops"})
+            except llm.LLMError as e:
+                parts.append(f"данные компании обновлены; карточку пересобрать не удалось ({llm.human_reason(e)}) — попросите позже")
         reason = (out.get("reason") or "").strip()
         text = (("Готово: " + "; ".join(parts) + ".") + (f" {reason}" if reason else "")) if parts             else f"Не получилось перевести просьбу в изменение: {reason}"
         return {"content": text, **extra, "company": company_view(company_id)["features"] if company_ops else None, "trace": trace}
-    return answer(company_id, message, card_id, trace, deadline=deadline)
+    return answer(company_id, message, card_id, trace, deadline=deadline, history=history)
 
 
-def answer(company_id: str, message: str, card_id: str | None, trace: list, *, deadline: float | None = None) -> dict:
+def answer(company_id: str, message: str, card_id: str | None, trace: list, *, deadline: float | None = None,
+           history: list | None = None) -> dict:
     """Вопрос: источники — карточка (если открыта) + профиль компании + поиск по аналитике банка."""
     srcs = {}
     if card_id and (c := store.card(card_id)):
@@ -798,7 +1022,7 @@ def answer(company_id: str, message: str, card_id: str | None, trace: list, *, d
     # от новых к старым: при противоречии прогнозов модель должна видеть свежий первым
     short = al.wrap(sorted(srcs.values(), key=lambda s: s.published_at.timestamp() if s.published_at else 0, reverse=True))
     try:
-        ans, meta = pl.ask("chat_answer", message=message, sources=short, deadline=deadline)
+        ans, meta = pl.ask("chat_answer", message=message, sources=short, history=history, deadline=deadline)
     except llm.LLMError as e:
         return answer_without_llm(company_id, message, card_id, trace, e)
     claims = []

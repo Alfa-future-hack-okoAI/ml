@@ -44,17 +44,77 @@ def card_text(c) -> str:
     return "\n".join(out)
 
 
+def judge(c):
+    """Оценка одной карточки судьёй: полный текст новости, отчёты банка и данные компании, на которые она ссылается."""
+    a = store.article(c.event_id)
+    # полный текст: по первым 15 предложениям судья считал выдумкой имена из конца новости («ИБ "Синара"», s22)
+    news = "\n".join(s.text for s in (a.sentences if a else []))
+    company = "\n".join(f"- {f.title}: {f.value}" for f in c.company_features if f.value not in (None, "", [], {}))
+    # судья видит то же, что карточка: отчёты банка и данные компании, на которые она ссылается, с датами;
+    # без них Kimi считал позицию банка «выдуманной», а год — 2025-м
+    cited = "\n".join(f"[{s.doc}{', ' + s.published_at.strftime('%d.%m.%Y') if s.published_at else ''}] {s.text}"
+                      for i, s in c.sources.items() if not i.startswith("news:"))
+    when = a.published_at.strftime("%d.%m.%Y") if a and a.published_at else "?"
+    user = (f"Сегодня {c.created_at:%d.%m.%Y}. Компания:\n{company}\n\nНовость от {when}: {a.title if a else ''}\n{news}\n\n"
+            f"Источники, на которые ссылается карточка (отчёты Альфа-Банка, данные компании, правила):\n{cited}\n\n"
+            f"Карточка:\n{card_text(c)}")
+    out, meta = llm.ask_json("judge", SYSTEM, user)
+    r = {"card_id": c.card_id, "version": c.version, "company_id": c.company_id, "title": a.title if a else "",
+         "status": c.status, "scores": {k: int(out["scores"][k]) for k in AXES}, "worst": out.get("worst", ""),
+         "send_as_is": bool(out.get("send_as_is")), "judge": meta["model"], "full_text": True}
+    return r, meta.get("cost", 0)
+
+
+def compare(args):
+    """Последняя версия первых --n карточек каждой демо-компании против последней версии, собранной до --before
+    (прежний промпт). К прежней версии в памяти применяется pipeline.fix_unconfirmed_facts, как к текущей в базе,
+    поэтому разница — от промпта, а не от этой правки. Итог — docs/quality/cards_compare.json."""
+    from concurrent.futures import ThreadPoolExecutor
+    from datetime import datetime
+    from alfa_ml import pipeline as pl
+    before = datetime.fromisoformat(args.before)
+    pairs = []
+    for uid in data.demo_companies():
+        for c in store.cards(uid, 24 * 365)[:args.n]:
+            old = [h for h in store.card_history(c.card_id) if h.created_at < before]
+            if old:
+                pl.fix_unconfirmed_facts(old[-1])
+                pairs.append((old[-1], c))
+    with ThreadPoolExecutor(5) as ex:
+        res = list(ex.map(lambda p: (judge(p[0]), judge(p[1])), pairs))
+    rows, spent = [], 0.0
+    for ((a, ca), (b, cb)) in res:
+        spent += ca + cb
+        rows.append({"title": a["title"], "card_id": a["card_id"], "old": a, "new": b,
+                     "delta": sum(b["scores"].values()) - sum(a["scores"].values())})
+    n = len(rows)
+    mean = lambda side, k: round(sum(r[side]["scores"][k] for r in rows) / n, 2)
+    out = {"judge": config.EVAL_MODELS["judge"], "pairs": n, "before": args.before,
+           "worse_2plus": sum(r["delta"] <= -2 for r in rows), "better_2plus": sum(r["delta"] >= 2 for r in rows),
+           "mean_old": {k: mean("old", k) for k in AXES}, "mean_new": {k: mean("new", k) for k in AXES},
+           "send_as_is": [sum(r["old"]["send_as_is"] for r in rows), sum(r["new"]["send_as_is"] for r in rows)],
+           "spent_rub": round(spent, 2), "rows": rows}
+    (OUT / "cards_compare.json").write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
+    print(json.dumps({k: v for k, v in out.items() if k != "rows"}, ensure_ascii=False, indent=1))
+    for r in sorted(rows, key=lambda r: r["delta"]):
+        print(f"{r['delta']:+d} {r['title'][:70]}\n   было: {r['old']['worst'][:150]}\n   стало: {r['new']['worst'][:150]}")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--n", type=int, default=4)
     ap.add_argument("--max-rub", type=float, default=15)
+    ap.add_argument("--before", help="сравнить с версией до этого ISO-времени (прежний промпт), см. compare()")
     args = ap.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
+    if args.before:
+        return compare(args)
     have = {}
     if LABELS.exists():
         for line in LABELS.read_text(encoding="utf-8").splitlines():
             r = json.loads(line)
-            have[f"{r['card_id']}@v{r.get('version', 1)}"] = r
+            if r.get("full_text"):          # оценки по первым 15 предложениям новости не переиспользуются
+                have[f"{r['card_id']}@v{r.get('version', 1)}"] = r
     spent, current = 0.0, []
     for uid in data.demo_companies():
         for c in store.cards(uid, 24 * 365)[:args.n]:              # отсортированы по баллу
@@ -65,26 +125,9 @@ def main():
             if spent >= args.max_rub:
                 print(f"потолок {args.max_rub} ₽ — оценка неполная")
                 break
-            a = store.article(c.event_id)
-            # начало новости и все предложения, которые цитирует карточка (без них судья считал цитаты из конца текста выдуманными)
-            cited_news = {i for b in ("what_happened", "why_important", "consequences", "actions", "bank_view", "hypotheses")
-                          for x in getattr(c, b) for i in x.source_ids}
-            news = "\n".join(s.text for n, s in enumerate(a.sentences if a else []) if n < 15 or s.id in cited_news)
-            company = "\n".join(f"- {f.title}: {f.value}" for f in c.company_features if f.value not in (None, "", [], {}))
-            # судья видит то же, что карточка: отчёты банка и данные компании, на которые она ссылается, с датами;
-            # без них Kimi считал позицию банка «выдуманной», а год — 2025-м
-            cited = "\n".join(f"[{s.doc}{', ' + s.published_at.strftime('%d.%m.%Y') if s.published_at else ''}] {s.text}"
-                              for i, s in c.sources.items() if not i.startswith("news:"))
-            when = a.published_at.strftime("%d.%m.%Y") if a and a.published_at else "?"
-            user = (f"Сегодня {c.created_at:%d.%m.%Y}. Компания:\n{company}\n\nНовость от {when}: {a.title if a else ''}\n{news}\n\n"
-                    f"Источники, на которые ссылается карточка (отчёты Альфа-Банка, данные компании, правила):\n{cited}\n\n"
-                    f"Карточка:\n{card_text(c)}")
-            out, meta = llm.ask_json("judge", SYSTEM, user)
-            spent += meta.get("cost", 0)
-            r = {"card_id": c.card_id, "version": c.version, "company_id": uid, "title": a.title if a else "", "status": c.status,
-                 "scores": {k: int(out["scores"][k]) for k in AXES}, "worst": out.get("worst", ""),
-                 "send_as_is": bool(out.get("send_as_is")), "judge": meta["model"]}
-            have[f"{c.card_id}@v{c.version}"] = r
+            r, cost = judge(c)
+            spent += cost
+            have[key] = r
             with LABELS.open("a", encoding="utf-8") as f:
                 f.write(json.dumps(r, ensure_ascii=False) + "\n")
     rows = [have[k] for k in current if k in have]   # только карточки, которые сейчас первые; прежние версии — в истории файла

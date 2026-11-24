@@ -53,13 +53,17 @@ class _StoryTerms(NamedTuple):
     signature: tuple[str, tuple | None] | None
     words: set[str]
     entities: set[str]
+    modality: str
 
 
 def _terms(article: ProcessedArticle) -> _StoryTerms:
-    return _StoryTerms(signature(article), _words(article), {e.strip().lower() for e in article.entities} - _AGENCIES)
+    return _StoryTerms(signature(article), _words(article),
+                       {e.strip().lower() for e in article.entities} - _AGENCIES, article.modality)
 
 
 def _compare(a: _StoryTerms, b: _StoryTerms, df: Counter | None) -> str | None:
+    if a.modality != b.modality and (a.modality in ("forecast", "rumor") or b.modality in ("forecast", "rumor")):
+        return None
     sa, sb = a.signature, b.signature
     if not sa or not sb or sa[0] != sb[0]:
         return None
