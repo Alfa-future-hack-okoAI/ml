@@ -28,6 +28,7 @@ def text_of(c) -> str:
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--contains", action="append", default=[])
+    ap.add_argument("--workers", type=int, default=3)
     ap.add_argument("--top", type=int, default=0, help="лучшие N карточек каждой компании по баллу связи")
     ap.add_argument("--max-rub", type=float, default=20)
     ap.add_argument("--company", action="append", help="только эти компании (по умолчанию — все демо)")
@@ -59,7 +60,7 @@ def main():
         print(f"{new.generated_by} v{new.version} {old.card_id[-30:]}", flush=True)
         return "ok" if new.version != old.version else "прежняя (модель не ответила)"
 
-    with ThreadPoolExecutor(3) as ex:
+    with ThreadPoolExecutor(args.workers) as ex:
         res = list(ex.map(one, todo))
     print({r: res.count(r) for r in set(res)}, "потрачено", round(llm.spent_today() - start, 2), "₽")
 

@@ -117,8 +117,44 @@ def _hits(out: dict, store: dict, known: dict) -> list[TemplateHit]:
     return hits
 
 
+# Поля-толкования, на которых срабатывают правила, — только их сверяет вторая модель. Замер на 66 размеченных
+# новостях (tools/eval_extract.py --check-table, 24.11): на этих полях поймано 11 неверных значений, зря обнулено 2;
+# на остальных (страны, отрасли, числа, ставка, effect) проверка обнуляла верного больше, чем ловила неверного (28 против 11).
+TABLE_CHECK_FIELDS = {"signal", "demand_move", "burden"}
+
+
+def check_tables(hits: list[TemplateHit], *, deadline: float | None = None) -> tuple[list[TemplateHit], list[dict]]:
+    """Вторая модель сверяет каждое непустое значение таблицы с его цитатой: цитата настоящая (это проверил код),
+    но модель разбора её толкует («цены производителей выросли» → «спрос растёт»; tools/eval_extract.py, 24.11).
+    Не подтверждено — значение становится пустым, правило по нему молчит. Модель не ответила — таблица как есть.
+    Возвращает таблицы и список отклонённых значений с причиной."""
+    known = tpl.load_all()
+    items = []
+    for h in hits:
+        desc = {f.name: f.description for f in known[h.template_id].table} if h.template_id in known else {}
+        for v in h.table:
+            if v.name in TABLE_CHECK_FIELDS and v.value not in (None, "unknown", "none") and v.quote:
+                items.append((v, {"template": h.template_id, "name": v.name, "description": desc.get(v.name, ""),
+                                  "value": v.value, "quote": v.quote}))
+    if not items:
+        return hits, []
+    try:
+        out, _ = ask("check_table", values=[d for _, d in items], deadline=deadline)
+    except llm.LLMError:
+        return hits, []
+    rejected = []
+    for x in out.get("verdicts", []) or []:
+        i = x.get("i") if isinstance(x, dict) else None
+        if isinstance(i, int) and 0 <= i < len(items) and x.get("ok") is False:
+            v, d = items[i]
+            rejected.append({**d, "reason": str(x.get("reason", ""))[:200]})
+            v.value, v.source_ids, v.quote = None, [], None
+    return hits, rejected
+
+
 def _parsed_article(news, event_id, out: dict, sents, store) -> ProcessedArticle:
     hits = _hits(out, store, {t.id: t for t in tpl.team_templates()})
+    hits, _rejected = check_tables(hits)
     mod = out.get("modality") if out.get("modality") in MODALITIES else "unknown"
     return ProcessedArticle(
         news_id=news.id, event_id=event_id or news.id, title=news.title, url=news.url,

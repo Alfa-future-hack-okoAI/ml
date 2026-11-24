@@ -234,6 +234,47 @@ def report(arts, have, spent):
     print("\n".join(L[:14]))
 
 
+def eval_check_table(arts, have, workers):
+    """Сколько неверных значений ловит pipeline.check_tables и сколько верных обнуляет зря — по разметке судьи."""
+    full = [a for a in arts if a.news_id in have and a.importance >= pl.TRIAGE_MIN]
+
+    def one(a):
+        hits = [h.model_copy(deep=True) for h in a.templates]
+        _, rej = pl.check_tables(hits)
+        return a, {(r["template"], r["name"]) for r in rej}, rej
+
+    rows, caught, broken = [], [], []
+    with ThreadPoolExecutor(workers) as ex:
+        for a, rej, detail in ex.map(one, full):
+            j = have[a.news_id]["out"].get("templates") or {}
+            for h in a.templates:
+                jt = j.get(h.template_id) or {}
+                if jt.get("applies") is False:
+                    continue
+                for v in h.table:
+                    jv = (jt.get("values") or {}).get(v.name)
+                    if v.value is None or not isinstance(jv, dict) or "ok" not in jv:
+                        continue
+                    good = bool(jv["ok"]) or same_value(v.value, jv.get("correct"))
+                    r = (h.template_id, v.name) in rej
+                    rows.append((good, r))
+                    item = {"title": a.title, "field": f"{h.template_id}.{v.name}", "value": v.value,
+                            "reason": next((d["reason"] for d in detail if (d["template"], d["name"]) == (h.template_id, v.name)), None)}
+                    if r and not good:
+                        caught.append(item)
+                    elif r and good:
+                        broken.append(item)
+    bad_n = sum(1 for g, _ in rows if not g)
+    good_n = sum(1 for g, _ in rows if g)
+    res = {"values_checked": len(rows), "wrong_by_judge": bad_n, "caught": len(caught), "correct_by_judge": good_n,
+           "broken": len(broken), "caught_items": caught, "broken_items": broken}
+    (OUT / "extract_check_table.json").write_text(json.dumps(res, ensure_ascii=False, indent=1), encoding="utf-8")
+    print(f"непустых значений: {len(rows)}; неверных по судье: {bad_n}, поймано {len(caught)}; "
+          f"верных по судье: {good_n}, обнулено зря {len(broken)}")
+    for x in broken:
+        print("  зря:", x["field"], x["value"], "|", (x["reason"] or "")[:100], "|", x["title"][:50])
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--per-template", type=int, default=8)
@@ -243,6 +284,7 @@ def main():
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--limit", type=int, default=0, help="смок-тест: разметить только первые N")
     ap.add_argument("--no-label", action="store_true")
+    ap.add_argument("--check-table", action="store_true", help="замерить pipeline.check_tables на размеченных новостях")
     args = ap.parse_args()
     have = {}
     if LABELS.exists():
@@ -250,6 +292,8 @@ def main():
             r = json.loads(line)
             have[r["news_id"]] = r
     arts = pick(args, random.Random(20261124))
+    if args.check_table:
+        return eval_check_table(arts, have, args.workers)
     todo = [a for a in arts if a.news_id not in have][: args.limit or None]
     print(f"новостей в выборке: {len(arts)}, без разметки: {len(todo)}", flush=True)
     spent = 0.0 if args.no_label or config.LLM_MODE == "replay" else label_all(todo, have, args)
