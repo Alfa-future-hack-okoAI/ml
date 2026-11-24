@@ -1,5 +1,5 @@
 id: commodities
-version: 1
+version: 2
 title: Цены на сырьё, топливо и металлы
 description: >
   Цены на нефть, бензин, дизель, газ, уголь, металлы (сталь, медь, алюминий), золото, зерно и
@@ -25,7 +25,9 @@ rules:
     channel: Затраты на топливо и материалы
     because: "Транспорт и строительство — крупные потребители топлива и металлов"
     uses: [okved_section]
-  - when: "c.okved_section == 'G' and 'топлив' in c.okved_name.lower()"
+  # v2: правило проверяло только отрасль компании и срабатывало на любой новости шаблона, даже с пустой таблицей
+  # (Coca-Cola, квоты на треску, индексы США — tools/eval_extract.py, 24.11). Теперь — только если новость о топливе.
+  - when: "c.okved_section == 'G' and 'топлив' in c.okved_name.lower() and t.commodity and ('нефт' in t.commodity.lower() or 'бенз' in t.commodity.lower() or 'дизел' in t.commodity.lower() or 'топлив' in t.commodity.lower() or 'газ' in t.commodity.lower() or 'мазут' in t.commodity.lower() or 'керосин' in t.commodity.lower())"
     status: high_risk
     level: medium
     channel: Маржа топливной торговли
