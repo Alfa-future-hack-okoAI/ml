@@ -1,0 +1,145 @@
+{
+ "labeler": "moonshotai/kimi-k2.6",
+ "labels_by": "модель (не люди); в пайплайне не участвует",
+ "companies": 1,
+ "pairs": 2,
+ "threshold": 0.35,
+ "okved_sections": [
+  "I"
+ ],
+ "confusion": {
+  "label_0": {
+   "pass": 1,
+   "below": 0
+  },
+  "label_1": {
+   "pass": 1,
+   "below": 0
+  },
+  "label_2": {
+   "pass": 0,
+   "below": 0
+  }
+ },
+ "threshold_sweep": [
+  {
+   "threshold": 0.2,
+   "passed": 2,
+   "precision": 0.5,
+   "recall": 1.0,
+   "direct_recall": 0.0
+  },
+  {
+   "threshold": 0.25,
+   "passed": 2,
+   "precision": 0.5,
+   "recall": 1.0,
+   "direct_recall": 0.0
+  },
+  {
+   "threshold": 0.3,
+   "passed": 2,
+   "precision": 0.5,
+   "recall": 1.0,
+   "direct_recall": 0.0
+  },
+  {
+   "threshold": 0.35,
+   "passed": 2,
+   "precision": 0.5,
+   "recall": 1.0,
+   "direct_recall": 0.0
+  },
+  {
+   "threshold": 0.4,
+   "passed": 2,
+   "precision": 0.5,
+   "recall": 1.0,
+   "direct_recall": 0.0
+  },
+  {
+   "threshold": 0.45,
+   "passed": 2,
+   "precision": 0.5,
+   "recall": 1.0,
+   "direct_recall": 0.0
+  },
+  {
+   "threshold": 0.5,
+   "passed": 2,
+   "precision": 0.5,
+   "recall": 1.0,
+   "direct_recall": 0.0
+  },
+  {
+   "threshold": 0.6,
+   "passed": 2,
+   "precision": 0.5,
+   "recall": 1.0,
+   "direct_recall": 0.0
+  }
+ ],
+ "factors": [
+  {
+   "factor": "generic: Новость о разделе ОКВЭД компании",
+   "fired": 1,
+   "label_0": 1,
+   "label_1": 0,
+   "label_2": 0
+  },
+  {
+   "factor": "generic: Новость об отрасли, на которую приходится заметная доля платежей контрагентов",
+   "fired": 1,
+   "label_0": 1,
+   "label_1": 0,
+   "label_2": 0
+  },
+  {
+   "factor": "key_rate: Ставка влияет на стоимость денег для любого бизнеса",
+   "fired": 1,
+   "label_0": 0,
+   "label_1": 1,
+   "label_2": 0
+  },
+  {
+   "factor": "demand: Спрос и инфляция влияют на всех",
+   "fired": 1,
+   "label_0": 0,
+   "label_1": 1,
+   "label_2": 0
+  },
+  {
+   "factor": "demand: Торговля и услуги напрямую зависят от спроса",
+   "fired": 1,
+   "label_0": 0,
+   "label_1": 1,
+   "label_2": 0
+  }
+ ],
+ "spent_rub_this_run": 0.0,
+ "false_positives": [
+  {
+   "company_id": "U_210720",
+   "news_id": "3049bd62-5dce-45d0-9c2f-7a3643507b60",
+   "title": "Прямые авиарейсы из РФ могут быть запущены еще в два аэропорта Египта",
+   "label": 0,
+   "why": "Компания — ресторанный бизнес в Башкортостане без ВЭД, туристического направления или связей с авиаотраслью; новость о международных авиарейсах в Египет не касается её деятельности.",
+   "labeler": "moonshotai/kimi-k2.6",
+   "score": 0.7,
+   "importance": 4,
+   "c_okved": "I",
+   "a_okved": [
+    "H",
+    "I"
+   ],
+   "templates": [
+    "generic"
+   ],
+   "factors": [
+    "generic: Новость о разделе ОКВЭД компании",
+    "generic: Новость об отрасли, на которую приходится заметная доля платежей контрагентов"
+   ]
+  }
+ ],
+ "false_negatives": []
+}
