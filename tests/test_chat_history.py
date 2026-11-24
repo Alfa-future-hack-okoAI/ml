@@ -1,7 +1,16 @@
 """Чат помнит разговор и показывает, какие выводы карточки изменились после уточнения (замечание жюри 6)."""
 import uuid
+from datetime import datetime, timezone
 
 from alfa_ml import data, pipeline, service, store
+from alfa_ml.contracts import Card, Channel, Claim
+
+
+def _card(**kw):
+    base = dict(card_id=f"card_{uuid.uuid4().hex}_X", event_id="e", company_id="X", status="high_risk", level="medium",
+                score=0.6, what_happened=[], why_important=[], consequences=[], actions=[], bank_view=[], channels=[],
+                factors=[], sources={}, company_features=[], disclaimer="", trace=[], created_at=datetime.now(timezone.utc))
+    return Card(**{**base, **kw})
 
 
 def test_history_is_saved_and_passed_to_prompts(monkeypatch):
@@ -39,3 +48,40 @@ def test_history_from_request_wins_and_is_trimmed(monkeypatch):
     service.chat(data.demo_companies()[0], store.profile(f"hist-{uuid.uuid4().hex}"), "дальше", history=hist)
     assert len(seen[0]) == service.HISTORY_TURNS and seen[0][-1]["content"] == "9"
     assert all(len(h["content"]) <= service.HISTORY_CHARS for h in seen[0])
+
+
+def test_card_changes_lists_changed_conclusions():
+    ch = lambda st, lv: Channel(template_id="key_rate", channel="кредит", status=st, level=lv, because="")
+    old = _card(consequences=[Claim(text="Платежи по кредиту вырастут", kind="ai", source_ids=[])],
+                channels=[ch("high_risk", "medium")])
+    new = old.model_copy(update={"version": 2, "level": "high",
+                                 "consequences": [Claim(text="Платежи по кредиту вырастут на 2 млн ₽", kind="ai", source_ids=[])],
+                                 "channels": [ch("high_risk", "high")]})
+    d = service.card_changes(old, new)
+    assert d["from_version"] == 1 and d["to_version"] == 2
+    assert d["blocks"]["consequences"] == {"added": ["Платежи по кредиту вырастут на 2 млн ₽"],
+                                           "removed": ["Платежи по кредиту вырастут"]}
+    assert d["channels"] == [{"template": "key_rate", "channel": "кредит", "was": "high_risk/medium", "now": "high_risk/high"}]
+    assert d["status"] == {"was": "high_risk/medium", "now": "high_risk/high"}
+    text = service.changes_text(d)
+    assert "уровень средний → " in text and "выводов добавлено 1, убрано 1" in text
+    assert service.changes_text(service.card_changes(old, old.model_copy(update={"version": 2}))) == "Выводы не изменились."
+    # модель не ответила — build_card вернул ту же версию: не пишем «пересобрана»
+    assert service.card_changes(old, old)["rebuilt"] is False
+    assert service.changes_text(service.card_changes(old, old)).startswith("Пересобрать не удалось")
+
+
+def test_rebuild_endpoint_returns_card_and_changes(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from alfa_ml import api
+
+    old = _card()
+    store.save_card(old, datetime.now(timezone.utc))
+    new = old.model_copy(update={"version": 2, "what_happened": [Claim(text="Новый вывод", kind="ai", source_ids=[])]})
+    monkeypatch.setattr(service, "rebuild_card", lambda cid, instr, **k: new)
+    r = TestClient(api.app).post(f"/v1/cards/{old.card_id}/rebuild", json={"instruction": "подробнее"})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["card_id"] == old.card_id and body["version"] == 2          # поля карточки — как раньше
+    assert body["changes"]["blocks"]["what_happened"]["added"] == ["Новый вывод"]

@@ -781,6 +781,53 @@ def chat(company_id: str, p: Profile, message: str, card_id: str | None = None,
     return out
 
 
+def card_changes(old: Card, new: Card) -> dict:
+    """Что изменилось в выводах карточки между версиями: статус и уровень, каналы влияния, утверждения по блокам.
+    Показывается пользователю после уточнения в чате и в POST /v1/cards/{id}/rebuild."""
+    def texts(c, blk):
+        return [x.text for x in getattr(c, blk)]
+    blocks = {}
+    for blk in ("what_happened", "why_important", "consequences", "actions", "bank_view", "hypotheses"):
+        a, b = texts(old, blk), texts(new, blk)
+        added, removed = [t for t in b if t not in a], [t for t in a if t not in b]
+        if added or removed:
+            blocks[blk] = {"added": added, "removed": removed}
+    ch_old = {(c.template_id, c.channel): c for c in old.channels}
+    ch_new = {(c.template_id, c.channel): c for c in new.channels}
+    channels = [{"template": n[0], "channel": n[1], "was": f"{ch_old[n].status}/{ch_old[n].level}" if n in ch_old else None,
+                 "now": f"{ch_new[n].status}/{ch_new[n].level}" if n in ch_new else None}
+                for n in sorted(set(ch_old) | set(ch_new))
+                if n not in ch_old or n not in ch_new or (ch_old[n].status, ch_old[n].level) != (ch_new[n].status, ch_new[n].level)]
+    # rebuilt = False: модель не ответила, и build_card оставил прежнюю карточку (новой версии нет)
+    out = {"from_version": old.version, "to_version": new.version, "rebuilt": new.version != old.version,
+           "blocks": blocks, "channels": channels}
+    if (old.status, old.level) != (new.status, new.level):
+        out["status"] = {"was": f"{old.status}/{old.level}", "now": f"{new.status}/{new.level}"}
+    return out
+
+
+def changes_text(ch: dict) -> str:
+    """Короткая строка для ответа чата: что изменилось в выводах."""
+    if not ch.get("rebuilt", True):
+        return "Пересобрать не удалось: модель не ответила, выводы прежние."
+    lv = {"low": "низкий", "medium": "средний", "high": "высокий"}
+    def ru(sl):
+        if not sl:
+            return None
+        st, level = sl.split("/")
+        return f"{STATUS_LABELS.get(st, st).lower()}, уровень {lv.get(level, level)}"
+    parts = []
+    if st := ch.get("status"):
+        parts.append(f"оценка: {ru(st['was'])} → {ru(st['now'])}")
+    for c in ch["channels"]:
+        parts.append(f"канал «{c['channel']}»: {ru(c['was']) or 'не было'} → {ru(c['now']) or 'убран'}")
+    n_add = sum(len(b["added"]) for b in ch["blocks"].values())
+    n_rem = sum(len(b["removed"]) for b in ch["blocks"].values())
+    if n_add or n_rem:
+        parts.append(f"выводов добавлено {n_add}, убрано {n_rem}")
+    return ("Изменилось: " + "; ".join(parts) + ".") if parts else "Выводы не изменились."
+
+
 def _chat(company_id: str, p: Profile, message: str, card_id: str | None = None, history: list | None = None) -> dict:
     trace = []
     deadline = time.monotonic() + CHAT_GENERATION_SECONDS
@@ -838,8 +885,11 @@ def _chat(company_id: str, p: Profile, message: str, card_id: str | None = None,
                 if not card_id:
                     parts.append("чтобы перестроить карточку, откройте её и повторите просьбу")
                     continue
+                prev = store.card(card_id)
                 c = rebuild_card(card_id, o.get("instruction") or message, deadline=deadline)
-                parts.append(f"карточка перестроена, версия {c.version}")
+                extra["changes"] = card_changes(prev, c)
+                parts.append(f"карточка перестроена, версия {c.version}. {changes_text(extra['changes'])}"
+                             if extra["changes"]["rebuilt"] else changes_text(extra["changes"]))
                 extra["card"] = highlight(view(c, p) or ProfileView(profile_id=p.profile_id, profile_version=p.version,
                                                                      rank=0, card=c, blocks=p.block_order), p)
                 trace.append({"step": "rebuild_card", "card_id": card_id, "version": c.version})
@@ -851,7 +901,18 @@ def _chat(company_id: str, p: Profile, message: str, card_id: str | None = None,
                 parts.append(f"черновик {('шаблона' if kind == 'template' else 'признака')} готов — проверьте и ответьте «применить»"
                              if d["status"] == "pending" else f"черновик не прошёл проверку: {d['error']}")
         if company_ops and card_id and not any(o.get("op") == "rebuild_card" for o in ops):
-            parts.append("данные компании обновлены; чтобы карточка их учла, попросите перестроить её")
+            # уточнили данные компании при открытой карточке — карточка сразу пересобирается на новых данных
+            prev = store.card(card_id)
+            try:
+                c = rebuild_card(card_id, prev.instruction, deadline=deadline)
+                extra["changes"] = card_changes(prev, c)
+                extra["card"] = highlight(view(c, p) or ProfileView(profile_id=p.profile_id, profile_version=p.version,
+                                                                     rank=0, card=c, blocks=p.block_order), p)
+                parts.append(f"карточка пересобрана на новых данных, версия {c.version}. {changes_text(extra['changes'])}"
+                             if extra["changes"]["rebuilt"] else "данные компании обновлены; " + changes_text(extra["changes"]))
+                trace.append({"step": "rebuild_card", "card_id": card_id, "version": c.version, "reason": "company_ops"})
+            except llm.LLMError as e:
+                parts.append(f"данные компании обновлены; карточку пересобрать не удалось ({llm.human_reason(e)}) — попросите позже")
         reason = (out.get("reason") or "").strip()
         text = (("Готово: " + "; ".join(parts) + ".") + (f" {reason}" if reason else "")) if parts             else f"Не получилось перевести просьбу в изменение: {reason}"
         return {"content": text, **extra, "company": company_view(company_id)["features"] if company_ops else None, "trace": trace}

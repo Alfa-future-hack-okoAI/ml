@@ -181,9 +181,12 @@ def build(event_id: str = Body(...), company_id: str = Body(...)):
 @app.post("/v1/cards/{card_id}/rebuild", summary="Перестроить карточку с уточнением пользователя (новая версия, старая — в истории)")
 def rebuild(card_id: str, instruction: str | None = Body(None, embed=True)):
     try:
-        return service.rebuild_card(card_id, instruction)
+        old = store.card(card_id)
+        c = service.rebuild_card(card_id, instruction)
     except KeyError:
         _404()
+    # поля карточки — как раньше; changes — что изменилось в выводах относительно прежней версии
+    return {**c.model_dump(mode="json"), "changes": service.card_changes(old, c)}
 
 
 @app.post("/v1/prepare", summary="То же, что событие company.ai-preparation.requested, синхронно: ответное событие + результат",
