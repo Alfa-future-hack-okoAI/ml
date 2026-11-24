@@ -1,8 +1,10 @@
 """Пересобрать карточки, которые опирались на признак, изменившийся в реестре (прежняя версия уходит в историю карточки).
 
 Запуск: uv run python -X utf8 tools/rebuild_cards.py --contains "одного покупател" --contains "одного поставщик" [--max-rub 20]
-Берёт карточки демо-компаний, в факторах, каналах или выводах которых встречается одна из подстрок,
-и пересобирает их на текущих признаках и шаблонах. Параллельно в 3 потока, с потолком расходов.
+        uv run python -X utf8 tools/rebuild_cards.py --top 20 [--max-rub 60]   # лучшие 20 карточек каждой компании
+Берёт карточки демо-компаний, в факторах, каналах или выводах которых встречается одна из подстрок (или --top N
+лучших по баллу связи), и пересобирает их на текущих признаках, шаблонах и промптах. Параллельно в 3 потока,
+с потолком расходов. Модель не ответила — карточка остаётся прежней (build_card с prev).
 """
 import argparse
 import os
@@ -25,15 +27,23 @@ def text_of(c) -> str:
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--contains", action="append", required=True)
+    ap.add_argument("--contains", action="append", default=[])
+    ap.add_argument("--top", type=int, default=0, help="лучшие N карточек каждой компании по баллу связи")
     ap.add_argument("--max-rub", type=float, default=20)
     ap.add_argument("--company", action="append", help="только эти компании (по умолчанию — все демо)")
     ap.add_argument("--older-than", help="ISO-время: карточки, построенные позже, не трогать (продолжение прерванного прогона)")
     args = ap.parse_args()
     demo = set(args.company or data.demo_companies())
     since = datetime.fromisoformat(args.older_than) if args.older_than else None
-    todo = [c for c in store.all_cards() if c.company_id in demo and any(s.lower() in text_of(c) for s in args.contains)
-            and not (since and c.created_at >= since)]
+    cards = [c for c in store.all_cards() if c.company_id in demo and store.article(c.event_id)]
+    if args.top:
+        by = {}
+        for c in sorted(cards, key=lambda c: -c.score):
+            by.setdefault(c.company_id, []).append(c)
+        cards = [c for v in by.values() for c in v[:args.top]]
+    else:
+        cards = [c for c in cards if any(s.lower() in text_of(c) for s in args.contains)]
+    todo = [c for c in cards if not (since and c.created_at >= since)]
     start = llm.spent_today()
     print("к пересборке:", len(todo))
 
@@ -46,7 +56,8 @@ def main():
         except llm.LLMError as e:
             return f"ошибка {e}"
         store.save_card(new, a.published_at)
-        return "ok"
+        print(f"{new.generated_by} v{new.version} {old.card_id[-30:]}", flush=True)
+        return "ok" if new.version != old.version else "прежняя (модель не ответила)"
 
     with ThreadPoolExecutor(3) as ex:
         res = list(ex.map(one, todo))
