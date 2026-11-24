@@ -492,6 +492,11 @@ def build_card(a: ProcessedArticle, uid: str, instruction: str | None = None, pr
     for k in blocks:
         kept = []
         for c in blocks[k]:
+            if c.kind == "fact" and c.grounded is False:
+                if k != "what_happened":        # «факт» в «Почему важно» — вывод о компании: не подтверждён → гипотеза
+                    c.kind, c.quote = "ai", None
+                elif not quote_as_fact(c):
+                    continue
             if c.kind in ("fact", "bank") and not c.verified:
                 if not c.source_ids:
                     continue
@@ -515,6 +520,40 @@ def build_card(a: ProcessedArticle, uid: str, instruction: str | None = None, pr
                 **blocks, hypotheses=hyp, channels=chans, factors=m.factors,
                 sources={i: store[i] for i in sorted(used) if i in store}, company_features=rows, event_table=event_table,
                 disclaimer=config.DISCLAIMER, trace=tr.steps, created_at=datetime.now(timezone.utc))
+
+
+def quote_as_fact(c: Claim) -> bool:
+    """Факт, пересказ которого вторая модель не подтвердила («24 ноября ЦБ опубликовал…» при новости от 31.08):
+    вместо пересказа показывается его цитата — код нашёл её в источнике дословно, она верна. Нет цитаты — False, факт убрать."""
+    if not (c.quote and c.verified):
+        return False
+    c.text, c.grounded = c.quote, True
+    return True
+
+
+def fix_unconfirmed_facts(card: Card) -> dict:
+    """То же правило для готовой карточки (tools/fix_stored_facts.py): факты с grounded = False — цитатой в «Что
+    произошло», гипотезой в остальных блоках. Меняет card на месте, возвращает счётчики."""
+    n = {"quoted": 0, "dropped": 0, "demoted": 0}
+    for b in ("what_happened", "why_important", "consequences", "actions", "bank_view"):
+        kept = []
+        for x in getattr(card, b):
+            if x.kind == "fact" and x.grounded is False:
+                if b == "what_happened":
+                    ok = quote_as_fact(x)
+                    n["quoted" if ok else "dropped"] += 1
+                    if not ok:
+                        continue
+                elif b == "actions":
+                    x.kind, x.quote = "ai", None
+                else:
+                    x.kind, x.quote = "hypothesis", None
+                    card.hypotheses.append(x)
+                    n["demoted"] += 1
+                    continue
+            kept.append(x)
+        setattr(card, b, kept)
+    return n
 
 
 def _fresh_bank(bank: list[Sentence], tr: Trace) -> list[Sentence]:
