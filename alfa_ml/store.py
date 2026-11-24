@@ -28,6 +28,7 @@ create table if not exists responses (request_id text primary key, json text, ts
 create table if not exists role_views (card_id text, version int, role text, json text, ts text,
                                         primary key (card_id, version, role));
 create table if not exists feedback (card_id text, user_id text, useful int, reason text, ts text, primary key (card_id, user_id));
+create table if not exists summaries (summary_id text primary key, json text, ts text);
 create table if not exists chat_turns (conv text, ts text, role text, content text);
 create index if not exists chat_turns_conv on chat_turns (conv, ts);
 """)
@@ -62,6 +63,19 @@ def mark(event_id: str, news_id: str, status: str, error: str | None = None):
     with _lock:
         _db.execute("insert or replace into events values (?,?,?,?,?)", (event_id, news_id, status, error, _now()))
         _db.commit()
+
+
+def save_summary(summary_id: str, body: dict):
+    """Снимок сводки: id — хэш содержимого, поэтому повтор той же сводки не плодит записей."""
+    with _lock:
+        _db.execute("insert or ignore into summaries values (?,?,?)", (summary_id, json.dumps(body, ensure_ascii=False), _now()))
+        _db.commit()
+
+
+def summary(summary_id: str) -> dict | None:
+    with _lock:
+        row = _db.execute("select json from summaries where summary_id=?", (summary_id,)).fetchone()
+    return json.loads(row[0]) if row else None
 
 
 def add_chat_turn(conv: str, role: str, content: str):

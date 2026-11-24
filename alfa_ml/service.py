@@ -543,8 +543,8 @@ def summary(company_id: str, p: Profile, period: str = "24h", include_period_tot
     if prepare_role_views:
         roles.prepare_async([v.card for v in vs[:10]], p)     # недостающие надстройки роли — в фоне, к следующей загрузке
     f = data.context(company_id)[0]
-    return {
-        "calculatedAt": datetime.now(timezone.utc).isoformat(),
+    highlights = [highlight(v, p, i, same.get(v.card.event_id)) for i, v in enumerate(vs[:10], 1)]
+    body = {
         "asOf": as_of.isoformat() if config.LLM_MODE == "replay" or config.AS_OF else None,
         "profile": {"id": p.profile_id, "version": p.version, "role": p.role},
         "company": {"id": company_id, "name": f.get("company_name") or company_id, "description": f.get("okved_name"), "okved": f"{f.get('okved_code')} {f.get('okved_name') or ''}".strip(),
@@ -554,8 +554,15 @@ def summary(company_id: str, p: Profile, period: str = "24h", include_period_tot
                      "opportunities": sum(v.card.status == "opportunity" for v in vs),
                      "totalEvents": totals.get(period, totals.get("24h", 0))},
         **({"totalEventsByPeriod": totals} if include_period_totals else {}),
-        "highlights": [highlight(v, p, i, same.get(v.card.event_id)) for i, v in enumerate(vs[:10], 1)],
+        # версии карточек, из которых собрана сводка: та же сводка позже — по summaryId
+        "cardVersions": {h["id"]: h["version"] for h in highlights}, "pipelineVersion": pipeline_version(),
+        "highlights": highlights,
     }
+    # id — хэш содержимого (без времени расчёта): та же сводка — тот же id, изменилась хоть одна карточка — новый
+    sid = hashlib.sha256(json.dumps(body, ensure_ascii=False, sort_keys=True, default=str).encode()).hexdigest()[:16]
+    out = {"summaryId": sid, "calculatedAt": datetime.now(timezone.utc).isoformat(), **body}
+    store.save_summary(sid, out)
+    return out
 
 
 def regenerate(company_id: str, p: Profile, period: str = "24h", max_news: int = 5) -> dict:

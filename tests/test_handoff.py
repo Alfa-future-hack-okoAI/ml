@@ -60,3 +60,22 @@ def test_result_attaches_skipped_retelling_to_its_card():
            "skipped": [{"event_id": b.event_id, "score": 0.5, "same_as": a.event_id, "reason": "то же событие"}]}
     h = service.render_result(res)["highlights"][0]
     assert [d["id"] for d in h["sameEvent"]] == [b.event_id] and h["sameEvent"][0]["cardId"] is None
+
+
+def test_summary_is_pinned_by_id(monkeypatch):
+    """Сводку можно получить повторно ровно такой, какой её показали; изменилась карточка — новый summaryId."""
+    from fastapi.testclient import TestClient
+
+    from alfa_ml import api, data
+
+    uid, p = data.demo_companies()[0], store.profile(f"pin-{uuid.uuid4().hex}")
+    a = _art(f"a{uuid.uuid4().hex}", "Банк России сохранил ключевую ставку на уровне 14%", 0)
+    card = _card(a.event_id)
+    monkeypatch.setattr(service, "feed_views", lambda *k: [service.view(card, p)])
+    first, again = service.summary(uid, p, prepare_role_views=False), service.summary(uid, p, prepare_role_views=False)
+    assert first["summaryId"] == again["summaryId"] and first["cardVersions"] == {card.card_id: 1}
+    card = card.model_copy(update={"version": 2})
+    assert service.summary(uid, p, prepare_role_views=False)["summaryId"] != first["summaryId"]
+    c = TestClient(api.app)
+    assert c.get(f"/api/news/summary/{first['summaryId']}").json() == first
+    assert c.get("/api/news/summary/нет-такой").status_code == 404

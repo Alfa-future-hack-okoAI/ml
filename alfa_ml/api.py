@@ -153,6 +153,11 @@ def summary(company_id: str, role: str = "CEO", user_id: str | None = None, prof
                            include_period_totals, prepare_role_views=prepare_role_views)
 
 
+@app.get("/v1/summary/{summary_id}", summary="Сохранённая сводка по summaryId: ровно то, что было показано")
+def summary_by_id(summary_id: str):
+    return store.summary(summary_id) or _404()
+
+
 @app.get("/v1/cards/{card_id}", summary="Полная карточка: утверждения, источники до строки, каналы, трассировка")
 def card(card_id: str):
     return store.card(card_id) or _404()
@@ -285,6 +290,11 @@ class RegenerateIn(BaseModel):
     period: str = "24h"
     role: str = "CEO"
     userId: str | None = None
+
+
+@app.get("/api/news/summary/{summaryId}", summary="= GET /v1/summary/{summary_id}")
+def front_summary_by_id(summaryId: str):
+    return summary_by_id(summaryId)
 
 
 @app.post("/api/news/summary/regenerate", summary="Достроить карточки по главным новостям периода и вернуть сводку (как GET /api/news/summary)")
