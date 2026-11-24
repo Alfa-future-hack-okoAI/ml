@@ -14,9 +14,9 @@ from typing import Literal
 import uvicorn
 from fastapi import Body, FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
-from alfa_ml import config, data, features, llm, quality, service, store
+from alfa_ml import config, data, features, intake, llm, quality, service, store
 from alfa_ml import templates as tpl
 from alfa_ml.contracts import AiPreparationRequested, CollectedNews
 
@@ -112,7 +112,7 @@ class ManualNews(BaseModel):
     url: str | None = None
     source: str = "manual"
     published_at: datetime | None = None
-    company_ids: list[str] | None = None   # для каких компаний строить карточки (по умолчанию — демо-набор)
+    company_ids: list[str] | None = Field(None, max_length=10)   # для каких компаний строить карточки (по умолчанию — демо-набор)
 
 
 @app.post("/v1/news", summary="Загрузить любую новость вручную и сразу получить разбор и карточки")
@@ -120,6 +120,9 @@ def add_news(n: ManualNews):
     nid = uuid.uuid4().hex
     news = CollectedNews(id=nid, source=n.source, external_id=n.url or nid, title=n.title, content=n.content,
                          url=n.url, published_at=n.published_at or datetime.now(timezone.utc), content_status="full")
+    news, reasons = intake.check_news(news)       # те же проверки, что у новости из очереди
+    if reasons:
+        raise HTTPException(422, "; ".join(reasons))
     res = service.handle_news(news, nid, n.company_ids)
     return {**res, "article": store.article(nid)}
 

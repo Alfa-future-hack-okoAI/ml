@@ -62,6 +62,16 @@ def mark(event_id: str, news_id: str, status: str, error: str | None = None):
         _db.commit()
 
 
+def intake_stats(days: int = 7) -> dict:
+    """Входящие события за days дней: сколько разобрано, отклонено (и почему), повторов, ошибок обработки."""
+    since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+    with _lock:
+        by_status = dict(_db.execute("select status, count(*) from events where ts>=? group by status", (since,)).fetchall())
+        reasons = _db.execute("select error, count(*) from events where ts>=? and status='rejected' group by error "
+                              "order by count(*) desc limit 5", (since,)).fetchall()
+    return {"days": days, "by_status": by_status, "top_rejected": [{"reason": r, "count": n} for r, n in reasons]}
+
+
 def save_article(a: ProcessedArticle):
     global _article_revision
     with _lock:

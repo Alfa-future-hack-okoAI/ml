@@ -8,6 +8,7 @@ Account-Service (vhost account): company.ai-preparation.requested.v1 → рез�
 тот же ответ (тот же event_id). ACK — только после сохранения результата и подтверждённой публикации ответа.
 """
 import asyncio
+import hashlib
 import json
 import logging
 from concurrent.futures import ThreadPoolExecutor
@@ -16,7 +17,7 @@ from functools import partial
 
 import aio_pika
 
-from alfa_ml import config, service, store
+from alfa_ml import config, intake, service, store
 from alfa_ml.contracts import AiPreparationRequested, NewsCollected
 
 log = logging.getLogger("alfa_ml.consumer")
@@ -67,22 +68,37 @@ async def _news(msg: aio_pika.IncomingMessage, exchange):
     async with msg.process(requeue=False):     # сбой обработки не зацикливает очередь: фиксируем ошибку и идём дальше
         try:
             ev = NewsCollected(**json.loads(msg.body))
-        except Exception as e:
-            log.error("битое сообщение %s: %s", msg.message_id, e)
+        except Exception as e:                 # битое сообщение не теряется молча: оно в events со статусом rejected
+            mid = msg.message_id or "sha256:" + hashlib.sha256(msg.body).hexdigest()[:32]
+            store.mark(mid, None, "rejected", f"битое сообщение: {type(e).__name__}: {str(e)[:300]}")
+            log.error("битое сообщение %s: %s", mid, e)
             return
         if store.seen(ev.event_id):
             return
+        news, reasons = intake.check_news(ev.news)
+        reasons = intake.check_event(ev.event_type, ev.version) + reasons
+        if reasons:
+            store.mark(ev.event_id, ev.news.id, "rejected", "; ".join(reasons))
+            log.warning("новость %s отклонена: %s", ev.news.id, "; ".join(reasons))
+            return
+        old = store.article(news.id)
         try:
-            res = await asyncio.to_thread(service.handle_news, ev.news, ev.event_id)
-            store.mark(ev.event_id, ev.news.id, "done")
-            a = store.article(ev.news.id)
+            # та же новость под новым event_id (доставка at least once; страницу News-Collector повторно не загружает,
+            # текст тот же) — модель второй раз не зовём, ответное событие уходит с уже готовым разбором
+            if old is not None and old.parsed_by == "llm":
+                res = {"cards": []}
+                store.mark(ev.event_id, news.id, "duplicate", "новость уже разобрана")
+            else:
+                res = await asyncio.to_thread(service.handle_news, news, ev.event_id)
+                store.mark(ev.event_id, news.id, "done")
+            a = store.article(news.id)
             body = {"event_id": ev.event_id, "event_type": "news.article.processed", "version": 1,
                     "article": json.loads(a.model_dump_json()) if a else None, "cards": res.get("cards", [])}
             await exchange.publish(aio_pika.Message(json.dumps(body, ensure_ascii=False).encode(), content_type="application/json",
                                                     delivery_mode=aio_pika.DeliveryMode.PERSISTENT, message_id=ev.event_id,
                                                     type="news.article.processed", app_id="ml-service"),
                                    routing_key=config.RABBITMQ_OUT_KEY)
-            log.info("обработано %s: важность %s, шаблоны %s", ev.news.title[:60], res.get("importance"), res.get("templates"))
+            log.info("обработано %s: важность %s, шаблоны %s", news.title[:60], res.get("importance"), res.get("templates"))
         except Exception as e:
             store.mark(ev.event_id, ev.news.id, "error", str(e)[:500])
             log.exception("ошибка обработки %s", ev.event_id)

@@ -56,7 +56,9 @@ def report() -> dict:
     out = {"llm_mode": config.LLM_MODE, "llm_spent_rub_24h": round(llm.spent_today(), 2),
            "llm_by_model": llm.spend_by_model(), "pipeline": health(cards), "feedback_30d": store.feedback_stats(),
            # новости, разобранные без модели (провайдер был недоступен) и ждущие переразбора: растёт — модель не отвечает
-           "articles_waiting_reparse": len(store.articles_parsed_by_rules())}
+           "articles_waiting_reparse": len(store.articles_parsed_by_rules()),
+           # входящие новости: отклонённые (нет текста, дата из будущего, битое сообщение) и повторы — intake.py
+           "intake_7d": store.intake_stats(7)}
     if EVAL_FILE.exists():
         out["ranking_eval"] = json.loads(EVAL_FILE.read_text(encoding="utf-8"))
     return out
