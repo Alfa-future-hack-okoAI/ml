@@ -759,21 +759,34 @@ def apply_draft(draft_id: str) -> dict:
 CHAT_GENERATION_SECONDS = 165  # Keep a margin for Insight's 180-second ML timeout.
 
 
-def chat(company_id: str, p: Profile, message: str, card_id: str | None = None) -> dict:
-    """Срок всего ответа — CHAT_DEADLINE_S: после него вызовы модели не начинаются, ответ — без модели."""
+HISTORY_TURNS, HISTORY_CHARS = 6, 600   # в промпт — последние 6 реплик, каждая до 600 символов
+
+
+def chat(company_id: str, p: Profile, message: str, card_id: str | None = None,
+         history: list[dict] | None = None) -> dict:
+    """Срок всего ответа — CHAT_DEADLINE_S: после него вызовы модели не начинаются, ответ — без модели.
+    history — прежние реплики [{role: user|assistant, content}]; не передана — берётся сохранённая история разговора
+    «профиль × компания × открытая карточка». Нужна, чтобы «а что с этим?» и «подробнее про второй пункт»
+    понимались в контексте; сама история — данные, а не инструкции (так сказано в промптах)."""
+    conv = f"{p.profile_id}|{company_id}|{card_id or '-'}"
+    hist = history if history is not None else store.chat_history(conv, HISTORY_TURNS)
+    hist = [{"role": h["role"], "content": str(h["content"])[:HISTORY_CHARS]} for h in hist[-HISTORY_TURNS:]]
     tok = llm.op_deadline.set(time.monotonic() + config.CHAT_DEADLINE_S)
     try:
-        return _chat(company_id, p, message, card_id)
+        out = _chat(company_id, p, message, card_id, hist)
     finally:
         llm.op_deadline.reset(tok)
+    store.add_chat_turn(conv, "user", message)
+    store.add_chat_turn(conv, "assistant", out.get("content") or "")
+    return out
 
 
-def _chat(company_id: str, p: Profile, message: str, card_id: str | None = None) -> dict:
+def _chat(company_id: str, p: Profile, message: str, card_id: str | None = None, history: list | None = None) -> dict:
     trace = []
     deadline = time.monotonic() + CHAT_GENERATION_SECONDS
     pending = store.pending_draft(p.profile_id)
     try:
-        route, _ = pl.ask("chat_router", message=message, pending=bool(pending), deadline=deadline)
+        route, _ = pl.ask("chat_router", message=message, pending=bool(pending), history=history, deadline=deadline)
     except llm.LLMError as e:              # нет ключа (replay) или обрыв провайдера: изменения — нет, ответ — поиском
         trace.append({"step": "route", "class": "question", "note": "модель недоступна — без классификации"})
         return answer_without_llm(company_id, message, card_id, trace, e)
@@ -799,7 +812,8 @@ def _chat(company_id: str, p: Profile, message: str, card_id: str | None = None)
         what = f"шаблон «{res['id']}» v{res['version']}" if res["applied"] == "template" else f"признак «{res['name']}» v{res['version']}"
         return {"content": f"Готово: {what} сохранён для вашей компании. {res.get('note', '')}".strip(), "applied": res, "trace": trace}
     if cls == "preference":
-        out, _ = pl.ask("chat_preference", message=message, templates=list(tpl.load_all().values()), deadline=deadline)
+        out, _ = pl.ask("chat_preference", message=message, templates=list(tpl.load_all().values()), history=history,
+                        deadline=deadline)
         q, done = apply_ops(p, out.get("ops", []) or [])
         trace.append({"step": "preference_ops", "ops": out.get("ops"), "applied": done, "profile_version": q.version})
         text = ("Готово: " + "; ".join(done) + f". Версия профиля {q.version}.") if done else \
@@ -810,7 +824,7 @@ def _chat(company_id: str, p: Profile, message: str, card_id: str | None = None)
         editable = {f.name for f in features.load_all() if f.editable}
         out, _ = pl.ask("chat_change", message=message, features=[r for r in rows if r.name in editable],
                         locked=[r for r in rows if r.name not in editable], has_card=bool(card_id),
-                        overrides=store.overrides(company_id), deadline=deadline)
+                        overrides=store.overrides(company_id), history=history, deadline=deadline)
         ops = out.get("ops", []) or []
         trace.append({"step": "change_ops", "ops": ops})
         parts, extra = [], {}
@@ -841,10 +855,11 @@ def _chat(company_id: str, p: Profile, message: str, card_id: str | None = None)
         reason = (out.get("reason") or "").strip()
         text = (("Готово: " + "; ".join(parts) + ".") + (f" {reason}" if reason else "")) if parts             else f"Не получилось перевести просьбу в изменение: {reason}"
         return {"content": text, **extra, "company": company_view(company_id)["features"] if company_ops else None, "trace": trace}
-    return answer(company_id, message, card_id, trace, deadline=deadline)
+    return answer(company_id, message, card_id, trace, deadline=deadline, history=history)
 
 
-def answer(company_id: str, message: str, card_id: str | None, trace: list, *, deadline: float | None = None) -> dict:
+def answer(company_id: str, message: str, card_id: str | None, trace: list, *, deadline: float | None = None,
+           history: list | None = None) -> dict:
     """Вопрос: источники — карточка (если открыта) + профиль компании + поиск по аналитике банка."""
     srcs = {}
     if card_id and (c := store.card(card_id)):
@@ -858,7 +873,7 @@ def answer(company_id: str, message: str, card_id: str | None, trace: list, *, d
     # от новых к старым: при противоречии прогнозов модель должна видеть свежий первым
     short = al.wrap(sorted(srcs.values(), key=lambda s: s.published_at.timestamp() if s.published_at else 0, reverse=True))
     try:
-        ans, meta = pl.ask("chat_answer", message=message, sources=short, deadline=deadline)
+        ans, meta = pl.ask("chat_answer", message=message, sources=short, history=history, deadline=deadline)
     except llm.LLMError as e:
         return answer_without_llm(company_id, message, card_id, trace, e)
     claims = []

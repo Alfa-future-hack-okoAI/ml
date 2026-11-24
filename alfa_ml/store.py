@@ -28,6 +28,8 @@ create table if not exists responses (request_id text primary key, json text, ts
 create table if not exists role_views (card_id text, version int, role text, json text, ts text,
                                         primary key (card_id, version, role));
 create table if not exists feedback (card_id text, user_id text, useful int, reason text, ts text, primary key (card_id, user_id));
+create table if not exists chat_turns (conv text, ts text, role text, content text);
+create index if not exists chat_turns_conv on chat_turns (conv, ts);
 """)
 _lock = threading.Lock()
 _article_revision = 0
@@ -60,6 +62,20 @@ def mark(event_id: str, news_id: str, status: str, error: str | None = None):
     with _lock:
         _db.execute("insert or replace into events values (?,?,?,?,?)", (event_id, news_id, status, error, _now()))
         _db.commit()
+
+
+def add_chat_turn(conv: str, role: str, content: str):
+    with _lock:
+        _db.execute("insert into chat_turns values (?,?,?,?)", (conv, _now(), role, content))
+        _db.commit()
+
+
+def chat_history(conv: str, n: int = 6) -> list[dict]:
+    """Последние n реплик разговора, старые первыми."""
+    with _lock:
+        rows = _db.execute("select role, content from chat_turns where conv=? order by ts desc, rowid desc limit ?",
+                           (conv, n)).fetchall()
+    return [{"role": r, "content": c} for r, c in reversed(rows)]
 
 
 def intake_stats(days: int = 7) -> dict:

@@ -1,5 +1,6 @@
 """HTTP API ML-сервиса. Запуск: uv run python -m alfa_ml.api  (Swagger — /docs)."""
 import asyncio
+import json
 import logging
 import os
 import threading
@@ -200,6 +201,11 @@ def result(result_id: str, userId: str | None = None):
     return service.render_result(res, userId)
 
 
+class ChatTurn(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(max_length=4000)
+
+
 class ChatIn(BaseModel):
     companyId: str
     message: str
@@ -208,6 +214,8 @@ class ChatIn(BaseModel):
     profileId: str | None = None
     contextCardId: str | None = None
     contextFeedItemId: str | None = None   # id новости из ленты (как во front-api.md); карточка ищется по паре новость × компания
+    # прежние реплики разговора, старые первыми; не передана — сервис берёт сохранённую историю «профиль × компания × карточка»
+    history: list[ChatTurn] | None = Field(None, max_length=20)
 
 
 # Ответ чата считается до минуты, а прокси по дороге (туннель демо-стенда) рвёт соединение раньше, и фронтенд
@@ -241,14 +249,15 @@ def chat(m: ChatIn):
     cid = m.companyId
     card_id = _context_card(m, cid)
     m = m.model_copy(update={"companyId": cid})
-    key = (m.profileId, m.role, m.companyId, m.userId, m.message, card_id)
+    hist = [h.model_dump() for h in m.history] if m.history is not None else None
+    key = (m.profileId, m.role, m.companyId, m.userId, m.message, card_id, json.dumps(hist, ensure_ascii=False))
     now = time.monotonic()
     with _chat_lock:
         for k in [k for k, (f, t) in _chat_runs.items() if f.done() and now - t > CHAT_KEEP]:
             del _chat_runs[k]
         if key not in _chat_runs or (_chat_runs[key][0].done() and _chat_runs[key][0].exception()):
             p = _profile(m.profileId, m.role, m.companyId, m.userId)
-            _chat_runs[key] = (_chat_pool.submit(lambda: service.chat_front(service.chat(m.companyId, p, m.message, card_id))), now)
+            _chat_runs[key] = (_chat_pool.submit(lambda: service.chat_front(service.chat(m.companyId, p, m.message, card_id, hist))), now)
         fut = _chat_runs[key][0]
     try:
         return fut.result(timeout=config.CHAT_DEADLINE_S + 15)
