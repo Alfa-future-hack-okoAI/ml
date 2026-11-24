@@ -158,7 +158,7 @@ uv sync && uv run python -X utf8 -m alfa_ml.api     # или: docker compose up 
 | `details.citations` | те же источники подробно: `quote` (дословная цитата), `page`, `lines`, `url`, `isBankAnalytics` |
 | `dataUsed` | все входные данные вывода: признаки компании с формулами, значения из новости с цитатами, сработавшие правила с условиями |
 | `blocksOrder` | в каком порядке показывать блоки для этой роли |
-| `generatedBy`, `notice` | **показать над карточкой**: `generatedBy = rules` — карточка собрана без модели, `notice` — текст для пользователя; у обычной карточки `llm` и `null` |
+| `generatedBy`, `notice` | **показать над карточкой**: `generatedBy = rules` — карточка собрана без модели; `notice` — текст для пользователя: карточка без модели или выводы не проверены второй моделью (у утверждения `grounded = null`). У обычной карточки `llm` и `null` |
 | `disclaimer` | обязательный дисклеймер |
 
 Код — [service.py:431](https://github.com/Alfa-future-hack-okoAI/ml/blob/main-final/alfa_ml/service.py#L431).

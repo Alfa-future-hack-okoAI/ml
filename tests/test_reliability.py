@@ -117,3 +117,21 @@ def test_user_template_only_for_its_company(monkeypatch):
     other = {**COMPANY, "company_id": "U_2"}
     assert pipeline.with_user_templates(a, other).templates == a.templates
     assert len(prompts) == 1
+
+
+def test_unchecked_claims_get_notice():
+    """Проверяющая модель не ответила — у выводов grounded = None; над карточкой об этом сказано, а не молчание."""
+    from alfa_ml import store
+    from alfa_ml.contracts import Card
+    row = store._db.execute("select json from cards where json_extract(json, '$.generated_by')='llm' limit 1").fetchone()
+    if row is None:
+        pytest.skip("в базе нет карточек")
+    c = Card.model_validate_json(row[0])
+    from alfa_ml.contracts import Claim
+    c = c.model_copy(update={"what_happened": [Claim(text="Банк России сохранил ставку", kind="ai", source_ids=["news:x:s1"])]})
+    blocks = ("what_happened", "why_important", "consequences", "bank_view")
+    def with_grounded(g):
+        return c.model_copy(update={b: [x.model_copy(update={"grounded": g}) for x in getattr(c, b)] for b in blocks})
+    assert service.card_notice(with_grounded(True)) is None
+    assert "не проверены второй моделью" in service.card_notice(with_grounded(None))
+    assert service.card_notice(c.model_copy(update={"generated_by": "rules"})) == service.RULES_NOTICE

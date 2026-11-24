@@ -439,6 +439,20 @@ RULES_NOTICE = ("Карточка собрана без модели: модел
                 "последствия не оценены. Карточка будет пересобрана, когда модель снова ответит.")
 
 
+def card_notice(c: Card) -> str | None:
+    """Что показать над карточкой: собрана без модели или выводы не прошли проверку второй моделью.
+    grounded = None у утверждения — проверка опоры на источники не выполнялась (проверяющая модель не ответила);
+    без пометки такие выводы выглядели бы так же, как проверенные."""
+    if c.generated_by == "rules":
+        return RULES_NOTICE
+    claims = [x for blk in ("what_happened", "why_important", "consequences", "bank_view") for x in getattr(c, blk)]
+    unchecked = sum(1 for x in claims if x.kind in ("ai", "fact", "bank") and x.grounded is None)
+    if unchecked:
+        return (f"Выводы не проверены второй моделью ({unchecked} из {len(claims)}): она была недоступна. "
+                "Цитаты фактов сверены с источниками дословно.")
+    return None
+
+
 def highlight(v: ProfileView, p: Profile | None = None, position: int | None = None) -> dict:
     """Карточка в форме highlights[] из front-api.md (+ полная карточка в поле card и все входные данные в dataUsed)."""
     c = v.card
@@ -472,8 +486,8 @@ def highlight(v: ProfileView, p: Profile | None = None, position: int | None = N
         # карточка глазами роли читателя: «что это значит для вас» и её действия (alfa_ml/roles.py); null — ещё нет
         "roleView": roles.get(c, p) if p else None,
         "blocksOrder": v.blocks, "disclaimer": config.DISCLAIMER, "generatedBy": c.generated_by,
-        # показать пользователю над карточкой: модель была недоступна, выводов модели здесь нет
-        "notice": RULES_NOTICE if c.generated_by == "rules" else None,
+        # показать пользователю над карточкой: собрана без модели или выводы не проверены (card_notice)
+        "notice": card_notice(c),
         "card": c.model_dump(mode="json"),
     }
 
