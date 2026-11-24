@@ -79,3 +79,15 @@ def test_summary_is_pinned_by_id(monkeypatch):
     c = TestClient(api.app)
     assert c.get(f"/api/news/summary/{first['summaryId']}").json() == first
     assert c.get("/api/news/summary/нет-такой").status_code == 404
+
+
+def test_processed_event_carries_story(monkeypatch):
+    """Исходящее news.article.processed: пересказ ссылается на первую новость события, одиночная новость — story = None."""
+    a = _art(f"a{uuid.uuid4().hex}", "Банк России сохранил ключевую ставку на уровне 14%", 0)
+    b = _art(f"b{uuid.uuid4().hex}", "ЦБ сохранил ставку 14%", 2)
+    far = _art(f"c{uuid.uuid4().hex}", "ЦБ сохранил ставку 14%: итоги месяца", 30)     # другой день — другое событие
+    monkeypatch.setattr(store, "articles", lambda *k, **kw: [a, b, far])
+    s = service.story_of(b)
+    assert s["story_id"] == a.news_id and s["same_event"] == [a.event_id] and s["why"]
+    assert service.story_of(a)["same_event"] == [b.event_id]
+    assert service.story_of(far) is None

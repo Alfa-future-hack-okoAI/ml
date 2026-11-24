@@ -92,8 +92,11 @@ async def _news(msg: aio_pika.IncomingMessage, exchange):
                 res = await asyncio.to_thread(service.handle_news, news, ev.event_id)
                 store.mark(ev.event_id, news.id, "done")
             a = store.article(news.id)
+            # story — та же новость в других СМИ (склейка дублей): получатель не считает пересказ отдельным событием
+            story = await asyncio.to_thread(service.story_of, a) if a else None
             body = {"event_id": ev.event_id, "event_type": "news.article.processed", "version": 1,
-                    "article": json.loads(a.model_dump_json()) if a else None, "cards": res.get("cards", [])}
+                    "article": json.loads(a.model_dump_json()) if a else None, "story": story,
+                    "cards": res.get("cards", [])}
             await exchange.publish(aio_pika.Message(json.dumps(body, ensure_ascii=False).encode(), content_type="application/json",
                                                     delivery_mode=aio_pika.DeliveryMode.PERSISTENT, message_id=ev.event_id,
                                                     type="news.article.processed", app_id="ml-service"),

@@ -8,7 +8,7 @@ import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from weakref import WeakValueDictionary
 
@@ -17,7 +17,7 @@ import yaml
 from alfa_ml import config, data, features, llm, roles, sources, stories, store
 from alfa_ml import pipeline as pl
 from alfa_ml import templates as tpl
-from alfa_ml.contracts import AiPreparationRequested, Card, CollectedNews, Profile, ProfileView, Selection
+from alfa_ml.contracts import AiPreparationRequested, Card, CollectedNews, ProcessedArticle, Profile, ProfileView, Selection
 
 log = logging.getLogger("alfa_ml")
 LEVELS = {"low": 1, "medium": 2, "high": 3}
@@ -322,6 +322,23 @@ def render_result(res: dict, user_id: str | None = None) -> dict:
             "profile": {"id": p.profile_id, "version": p.version, "preset": p.role},
             "highlights": [highlight(v, p, i, same.get(v.card.event_id)) for i, v in enumerate(views, 1)],
             "disclaimer": config.DISCLAIMER}
+
+
+def story_of(a: ProcessedArticle) -> dict | None:
+    """Сюжет новости для исходящего news.article.processed: {story_id, why, same_event: [id событий]}.
+    story_id — самая ранняя новость того же события (stories.group); новость первая или одна — None."""
+    if not a.published_at:
+        return None
+    win = timedelta(hours=stories.STORY_WINDOW_H)
+    arts = [x for x in store.articles(2 * stories.STORY_WINDOW_H + 24, pl.TRIAGE_MIN)
+            if x.published_at and abs(x.published_at - a.published_at) <= win and x.news_id != a.news_id] + [a]
+    g = stories.group(arts)
+    sid = g.get(a.news_id, {}).get("story_id")
+    if not sid:
+        return None
+    return {"story_id": sid, "why": g[a.news_id].get("why"),
+            "same_event": sorted(x.event_id for x in arts if g.get(x.news_id, {}).get("story_id", x.news_id) == sid
+                                 and x.news_id != a.news_id)}
 
 
 def _same_event_item(event_id: str, why: str | None = None, card_id: str | None = None) -> dict | None:
