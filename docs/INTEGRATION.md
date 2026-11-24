@@ -193,13 +193,13 @@ uv sync && uv run python -X utf8 -m alfa_ml.api     # или: docker compose up 
 
 | Что | Как сейчас | Кому решить |
 |---|---|---|
-| `GET /api/ai/digest` из `front-api.md` | в ML нет; утренний разбор — сводка `GET /api/news/summary` | фронтенд и Account |
-| `rank` | 1–10; в [src/types/news.ts](https://github.com/Alfa-future-hack-okoAI/frontend/blob/main/src/types/news.ts) в комментарии «1–5» | фронтенд |
-| `reasoningBasis.sourceCitations` | строки, как в типах фронтенда; подробности — в `details.citations` | — |
+| `GET /api/ai/digest` из `front-api.md` | в ML нет; утренний разбор отдаёт сводка `GET /api/news/summary` | фронтенд: брать утренний разбор из сводки |
+| `rank` | 1–10; в [src/types/news.ts](https://github.com/Alfa-future-hack-okoAI/frontend/blob/main/src/types/news.ts) в комментарии «1–5» | фронтенд: исправить комментарий; если шкала в интерфейсе рассчитана на 1–5, растянуть её до 10 |
+| `reasoningBasis.sourceCitations` | строки, как в типах фронтенда; подробности — в `details.citations` | не расходится |
 | `type: alfa_analytics` в ленте | отчёты Альфа-Банка в ленту не попадают, только как источники внутри карточек | обсудить |
-| Проверка доступа к `result_id` и компании | токен проверяет nginx фронтенда (`auth_request` в Account); принадлежность компании пользователю — никто | бэкенд и шлюз |
-| Business-Impact-Service | репозиторий пуст; результаты хранит ML (SQLite в `state/`) | Baben |
-| Склейка дублей новостей | эвристика без LLM ([stories.py](https://github.com/Alfa-future-hack-okoAI/ml/blob/main-final/alfa_ml/stories.py)): общий шаблон + совпали ключевые поля его таблицы + 24 ч. На 736 новостях склеено 19 пересказов в 6 сюжетов, ложных склеек при ручном просмотре не найдено; полнота не измерена | ML |
+| Проверка доступа к `result_id` и компании | Демосборка фронтенда читает ML напрямую через nginx. Nginx проверяет только, что пользователь вошёл (`auth_request` в Account). Принадлежит ли пользователю `companyId` или `result_id` из запроса, не проверяет никто | Baben: пустить запросы фронтенда к ML через Business-Impact-Service, который проверяет JWT и принадлежность данных, или добавить такую проверку в nginx |
+| Business-Impact-Service | хранит результаты ML в PostgreSQL и проверяет JWT и принадлежность данных для своих `/v1/*` ([USER-AUTH.md](https://github.com/Alfa-future-hack-okoAI/Business-Impact-Service/blob/main/docs/USER-AUTH.md)); ML хранит свою копию в SQLite (`state/`) | не расходится |
+| Склейка дублей новостей | эвристика без LLM ([stories.py](https://github.com/Alfa-future-hack-okoAI/ml/blob/main-final/alfa_ml/stories.py)): общий шаблон + совпали ключевые поля его таблицы + 24 ч. На 736 новостях склеено 19 пересказов в 6 сюжетов, ложных склеек при ручном просмотре не найдено; сколько пересказов не склеено, не измерено | ML: измерить, если останется время |
 
 ## Проверить у себя
 
