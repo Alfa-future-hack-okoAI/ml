@@ -125,8 +125,8 @@ def _pick(sel: Selection, uid: str, company: dict, p: Profile) -> tuple[list, li
             continue
         sid = story.get(a.news_id, {}).get("story_id")
         if sid in taken:                          # пересказ события, по которому карточка уже выбрана
-            skipped.append({"event_id": a.event_id, "score": m.score,
-                            "reason": f"то же событие, что «{taken[sid]}»: {story[a.news_id]['why'] or 'один сюжет'}"})
+            skipped.append({"event_id": a.event_id, "score": m.score, "same_as": taken[sid][1],
+                            "reason": f"то же событие, что «{taken[sid][0]}»: {story[a.news_id]['why'] or 'один сюжет'}"})
             continue
         chans = pl.channels(a, uid, company)
         level = max((LEVELS[c.level] for c in chans), default=1)
@@ -136,7 +136,7 @@ def _pick(sel: Selection, uid: str, company: dict, p: Profile) -> tuple[list, li
             continue
         chosen.append((m, a))
         if sid:
-            taken[sid] = a.title
+            taken[sid] = (a.title, a.event_id)
     return chosen, skipped[:20]
 
 
@@ -312,11 +312,25 @@ def render_result(res: dict, user_id: str | None = None) -> dict:
     """Результат для экрана: карточки в форме highlights[] под профиль пользователя (его веса и порядок блоков)."""
     p = store.profile(f"{user_id}:{res['company_id']}" if user_id else f"{res['company_id']}:{res['role']}", res["role"])
     views = sorted((v for i in res["card_ids"] if (c := _result_card(res, i)) and (v := view(c, p))), key=lambda v: -v.rank)
+    same = {}                                      # пересказы, по которым карточку не строили, — к карточке их события
+    for s in res.get("skipped", []):
+        if s.get("same_as") and (d := _same_event_item(s["event_id"], s.get("reason"))):
+            same.setdefault(s["same_as"], []).append(d)
     return {**{k: res[k] for k in ("result_id", "company_id", "role", "context_version", "news_revision",
                                    "pipeline_version", "generated_at", "reason", "selection")},
             **({"generated_card_count": len(res["card_ids"])} if res["selection"].get("scheduled_for") else {}),
             "profile": {"id": p.profile_id, "version": p.version, "preset": p.role},
-            "highlights": [highlight(v, p, i) for i, v in enumerate(views, 1)], "disclaimer": config.DISCLAIMER}
+            "highlights": [highlight(v, p, i, same.get(v.card.event_id)) for i, v in enumerate(views, 1)],
+            "disclaimer": config.DISCLAIMER}
+
+
+def _same_event_item(event_id: str, why: str | None = None, card_id: str | None = None) -> dict | None:
+    """Новость того же события (пересказ другого СМИ) — для поля sameEvent карточки; поля — как в sameEvent ленты."""
+    a = store.article(event_id)
+    if not a:
+        return None
+    return {"id": a.event_id, "title": a.title, "source": a.source, "url": a.url,
+            "publishedAt": a.published_at.isoformat() if a.published_at else None, "cardId": card_id, "sameEventWhy": why}
 
 
 def _result_card(result: dict, card_id: str) -> Card | None:
@@ -453,7 +467,11 @@ def card_notice(c: Card) -> str | None:
     return None
 
 
-def highlight(v: ProfileView, p: Profile | None = None, position: int | None = None) -> dict:
+CLAIM_BLOCKS = ("what_happened", "why_important", "consequences", "actions", "bank_view", "hypotheses")
+
+
+def highlight(v: ProfileView, p: Profile | None = None, position: int | None = None,
+              same_event: list[dict] | None = None) -> dict:
     """Карточка в форме highlights[] из front-api.md (+ полная карточка в поле card и все входные данные в dataUsed)."""
     c = v.card
     j = lambda claims: " ".join(x.text for x in claims)
@@ -481,7 +499,13 @@ def highlight(v: ProfileView, p: Profile | None = None, position: int | None = N
                                "hypotheses": [x.text for x in c.hypotheses],
                                "matchFactors": [f.why for f in c.factors]},
             "citations": _src_out(c, all_ids),
+            # каждое утверждение со своими источниками: id — те же, что в citations
+            "claims": {blk: [{"text": x.text, "kind": x.kind, "sourceIds": x.source_ids, "quote": x.quote,
+                              "verified": x.verified, "grounded": x.grounded} for x in getattr(c, blk)]
+                       for blk in CLAIM_BLOCKS},
         },
+        # то же событие в других СМИ: карточка по ним не строилась или скрыта в пользу этой
+        "sameEvent": same_event or [],
         "dataUsed": data_used(c, p or (store.profile(v.profile_id) if v.profile_id else None)),
         # карточка глазами роли читателя: «что это значит для вас» и её действия (alfa_ml/roles.py); null — ещё нет
         "roleView": roles.get(c, p) if p else None,
@@ -492,19 +516,22 @@ def highlight(v: ProfileView, p: Profile | None = None, position: int | None = N
     }
 
 
-def _one_per_story(vs: list[ProfileView]) -> list[ProfileView]:
+def _one_per_story(vs: list[ProfileView]) -> tuple[list[ProfileView], dict[str, list[dict]]]:
     """«Самое важное» — одна карточка на событие: иначе решение ЦБ в пересказах разных СМИ занимало все пять мест,
-    а отраслевые новости компании до экрана не доходили. Остальные карточки сюжета — в ленте, в sameEvent."""
+    а отраслевые новости компании до экрана не доходили. Остальные карточки сюжета — в ленте и в sameEvent
+    оставленной карточки (второй результат: event_id оставленной → её пересказы)."""
     news_of = {v.card.event_id: a.news_id for v in vs if (a := store.article(v.card.event_id))}
     story = stories.group([a for e in news_of if (a := store.article(e))])
-    seen, out = set(), []
+    seen, out, same = {}, [], {}
     for v in vs:                                   # vs уже по убыванию ранга — остаётся лучшая карточка сюжета
         nid = news_of.get(v.card.event_id, v.card.event_id)
         sid = story.get(nid, {}).get("story_id") or nid
         if sid not in seen:
-            seen.add(sid)
+            seen[sid] = v.card.event_id
             out.append(v)
-    return out
+        elif d := _same_event_item(v.card.event_id, story.get(nid, {}).get("why"), v.card.card_id):
+            same.setdefault(seen[sid], []).append(d)
+    return out, same
 
 
 def summary(company_id: str, p: Profile, period: str = "24h", include_period_totals: bool = False,
@@ -512,7 +539,7 @@ def summary(company_id: str, p: Profile, period: str = "24h", include_period_tot
     hours = PERIOD_HOURS.get(period, 24)
     as_of = store.clock()
     totals = store.article_counts(PERIOD_HOURS if include_period_totals else {period: hours}, as_of)
-    vs = _one_per_story(feed_views(company_id, p, hours))
+    vs, same = _one_per_story(feed_views(company_id, p, hours))
     if prepare_role_views:
         roles.prepare_async([v.card for v in vs[:10]], p)     # недостающие надстройки роли — в фоне, к следующей загрузке
     f = data.context(company_id)[0]
@@ -527,7 +554,7 @@ def summary(company_id: str, p: Profile, period: str = "24h", include_period_tot
                      "opportunities": sum(v.card.status == "opportunity" for v in vs),
                      "totalEvents": totals.get(period, totals.get("24h", 0))},
         **({"totalEventsByPeriod": totals} if include_period_totals else {}),
-        "highlights": [highlight(v, p, i) for i, v in enumerate(vs[:10], 1)],
+        "highlights": [highlight(v, p, i, same.get(v.card.event_id)) for i, v in enumerate(vs[:10], 1)],
     }
 
 
