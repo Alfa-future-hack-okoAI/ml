@@ -107,3 +107,24 @@ def test_bank_freshness_and_next_sentence():
     kept, why = sources.drop_superseded(found)
     assert any("ALFA-macro_stat1H26" in w for w in why) and not any(s.doc == "ALFA-macro_stat1H26" for s in kept)
     assert any("14,0%" in s.text for s in kept)
+
+
+def test_malformed_model_output_falls_back_and_enum_is_checked(monkeypatch):
+    """Ответ модели не той формы не теряет новость (разбор правилами), значение вне enum шаблона обнуляется."""
+    from datetime import datetime, timezone
+    from alfa_ml import pipeline
+    from alfa_ml.contracts import CollectedNews
+    news = CollectedNews(id="n-bad", source="t", external_id="n-bad", title="ЦБ сохранил ключевую ставку 14%",
+                         content="Банк России сохранил ключевую ставку на уровне 14%.", published_at=datetime.now(timezone.utc))
+    monkeypatch.setattr(pipeline, "ask", lambda name, **k: ({"importance": "высокая"}, {}))
+    assert pipeline.process_article(news).importance == 3        # rules_article, а не исключение
+    sid = "news:n-bad:s2"
+    def ask(name, **k):
+        if name == "triage":
+            return {"importance": 5}, {}
+        return {"summary": "x", "importance": 5, "templates": [{"id": "key_rate", "confidence": 0.9, "table": [
+            {"name": "direction", "value": "neutral", "source_ids": [sid], "quote": "сохранил ключевую ставку"},
+            {"name": "rate_new", "value": 14, "source_ids": [sid], "quote": "на уровне 14%"}]}]}, {}
+    monkeypatch.setattr(pipeline, "ask", ask)
+    t = {v.name: v.value for v in pipeline.process_article(news).templates[0].table}
+    assert t == {"direction": None, "rate_new": 14}

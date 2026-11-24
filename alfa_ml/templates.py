@@ -58,7 +58,7 @@ def evaluate(expr: str, company: dict, table: dict, calc: dict, article: dict):
     return expr_mod.evaluate(expr, c=company, t=table, x=calc, a=article)
 
 
-ARTICLE_FIELDS = {"okved_hit", "region_hit", "counterparty_hit", "countries", "importance"}   # pipeline._article_ctx
+ARTICLE_FIELDS = {"okved_hit", "region_hit", "counterparty_hit", "countries", "importance", "modality"}   # pipeline._article_ctx
 
 
 def source_ids_for(company: dict, uses: list[str]) -> list[str]:
@@ -79,6 +79,11 @@ def load_all() -> dict[str, Template]:
         t = Template(**yaml.safe_load(f.read_text(encoding="utf-8")))
         out[t.id] = t
     return out
+
+
+def team_templates() -> list[Template]:
+    """Шаблоны команды — только они идут в общий разбор каждой новости (pipeline.process_article)."""
+    return [t for t in load_all().values() if t.author == "team"]
 
 
 def validate(text: str) -> Template:
@@ -116,6 +121,8 @@ def save(text: str, author: str, scope: list[str] | None = None) -> Template:
         raise ValueError(f"шаблон «{t.id}» принадлежит команде; выберите другой id")
     t = t.model_copy(update={"version": max(t.version, old.version + 1) if old else t.version, "author": author,
                              **({"scope": scope} if scope is not None else {})})
+    if t.author != "team" and not t.scope:   # без scope шаблон пользователя срабатывал бы для всех компаний
+        raise ValueError("шаблон пользователя действует только для его компании: укажите company_id")
     folder = config.TEMPLATES_DIR if t.author == "team" else config.USER_TEMPLATES_DIR
     if old:
         hist = folder / "_history"
@@ -123,7 +130,6 @@ def save(text: str, author: str, scope: list[str] | None = None) -> Template:
         src = folder / f"{t.id}.yaml"
         if src.exists():
             (hist / f"{t.id}@v{old.version}.yaml").write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
-    (folder / f"{t.id}.yaml").write_text(
-        yaml.safe_dump(t.model_dump(), allow_unicode=True, sort_keys=False), encoding="utf-8")
+    config.write_atomic(folder / f"{t.id}.yaml", yaml.safe_dump(t.model_dump(), allow_unicode=True, sort_keys=False))
     load_all.cache_clear()
     return t
