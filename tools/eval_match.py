@@ -11,7 +11,7 @@
 
 Запуск:   uv run python -X utf8 tools/eval_match.py [--max-rub 100] [--days 7] [--workers 4] [--companies U_1,U_2]
 Без ключа (или --no-label) — только отчёт по уже размеченным парам; так его пересчитывают после правки шаблонов.
-Итог — docs/quality/match_eval.md и match_eval.json.
+Отчёт — по всем размеченным парам выбранных компаний. Итог — docs/quality/match_eval.md и match_eval.json.
 """
 import argparse
 import json
@@ -164,15 +164,16 @@ def main():
         todo += [(uid, a, prof) for nid, a in pools[uid].items() if (uid, nid) not in have]
     print(f"пар в пуле: {sum(len(p) for p in pools.values())}, без разметки: {len(todo)}", flush=True)
     spent = 0.0 if args.no_label or config.LLM_MODE == "replay" else label_all(todo, have, args)
+    # отчёт — по ВСЕМ размеченным парам этих компаний, а не по текущему пулу: пул зависит от весов, и после правки
+    # шаблона «до» и «после» считались бы на разных парах
     rows = []
-    for uid, pool in pools.items():
-        for nid, a in pool.items():
-            if (uid, nid) not in have:
-                continue
-            m = pl.match(a, uid, ctx[uid])
-            rows.append({**have[(uid, nid)], "score": m.score, "importance": a.importance, "c_okved": ctx[uid].get("okved_section"),
-                         "a_okved": a.okved_sections, "templates": [h.template_id for h in a.templates],
-                         "factors": [f.name for f in m.factors if f.weight > 0]})
+    for (uid, nid), lab in have.items():
+        if uid not in ctx or (a := store.article(nid)) is None or not a.templates:
+            continue
+        m = pl.match(a, uid, ctx[uid])
+        rows.append({**lab, "score": m.score, "importance": a.importance, "c_okved": ctx[uid].get("okved_section"),
+                     "a_okved": a.okved_sections, "templates": [h.template_id for h in a.templates],
+                     "factors": [f.name for f in m.factors if f.weight > 0]})
     report(rows, args, spent)
 
 
