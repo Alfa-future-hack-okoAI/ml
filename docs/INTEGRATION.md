@@ -14,12 +14,15 @@ flowchart LR
     ML -- "news.article.processed.v1" --> NCQ[(news.article.processed)]
     AS[Account-Service] -- "company.ai-preparation.requested.v1<br/>брокер account" --> ML
     ML -- "completed.v1 / failed.v1<br/>только result_id" --> AS
-    FE[Фронтенд / шлюз] -- "HTTP: лента, сводка, результат, чат" --> ML
+    FE[Фронтенд] -- "лента, аналитика, оценка карточки" --> BI[Business-Impact-Service]
+    FE -- "чат, пересборка карточки" --> IN[Insight-Service]
+    BI -- "HTTP" --> ML
+    IN -- "HTTP" --> ML
 ```
 
 1. **Новость.** News-Collector публикует новость → ML разбирает её один раз, без привязки к компании, и хранит у себя.
 2. **Подготовка.** Пользователь выбрал компанию → фронтенд вызывает `POST /companies/{id}/ai-preparations` в Account-Service → Account шлёт в ML запрос с контекстом компании и ролью → ML отбирает новости, строит карточки, сохраняет результат и отвечает `completed` с `result_id`.
-3. **Показ.** Фронтенд берёт статус из Account, а карточки — из ML: `GET /v1/results/{result_id}`. Лента новостей с метками — `GET /api/news/feed`, чат — `POST /api/ai/chat`.
+3. **Показ.** Фронтенд берёт статус подготовки из Account, ленту и карточки — из Business-Impact-Service, ответы чата — из Insight-Service. Business-Impact-Service забирает карточки из ML (`GET /v1/results/{result_id}`) и хранит у себя, Insight-Service передаёт вопросы чата в ML (`POST /v1/chat`). Подробно — [Как данные ML доходят до экрана](#как-данные-ml-доходят-до-экрана).
 
 Swagger со всеми полями — `http://localhost:8090/docs`.
 
@@ -95,7 +98,22 @@ uv sync && uv run python -X utf8 -m alfa_ml.api     # или: docker compose up 
 
 Синхронный вариант того же — `POST /v1/prepare` с телом события. Он возвращает `{"event": <ответ>, "result": <как GET /v1/results>}`. Удобно для отладки без брокера.
 
-## HTTP API для фронтенда
+### Как данные ML доходят до экрана
+
+Фронтенд не обращается к ML. Оба репозитория интерфейса, [product](https://github.com/Alfa-future-hack-okoAI/product/tree/main-final) и [frontend](https://github.com/Alfa-future-hack-okoAI/frontend/tree/main-final), ходят в Business-Impact-Service (BI) и Insight-Service. На финальный стенд выкладывается `product`. Раздел «HTTP API ML» ниже описывает адреса самого ML: их вызывают BI и Insight.
+
+| Что на экране | Куда обращается фронтенд | Где данные берёт BI или Insight | Готовый компонент в `product` |
+|---|---|---|---|
+| лента, `notice` и `sameEvent` новости | BI `GET /feed` | своё хранилище, наполняется из ML | [NewsFeedCard.tsx](https://github.com/Alfa-future-hack-okoAI/product/blob/main-final/frontend/src/components/news/NewsFeedCard.tsx), [SameEventSources.tsx](https://github.com/Alfa-future-hack-okoAI/product/blob/main-final/frontend/src/components/news/SameEventSources.tsx) |
+| аналитика: карточки, `notice`, `sameEvent` | BI `GET /summary` | своё хранилище, наполняется из ML | [HighlightCard.tsx](https://github.com/Alfa-future-hack-okoAI/product/blob/main-final/frontend/src/components/analytics/HighlightCard.tsx) |
+| вид утверждения (`kind`), источники, цепочка (`chain`) | BI `GET /summary` | то же | [ClaimList.tsx](https://github.com/Alfa-future-hack-okoAI/product/blob/main-final/frontend/src/components/analytics/ClaimList.tsx) |
+| чат с историей (`history`) и блок «что изменилось» (`changes`) | Insight `POST /chat` | ML `POST /v1/chat` | [chatService.ts](https://github.com/Alfa-future-hack-okoAI/product/blob/main-final/frontend/src/services/chatService.ts), [CardChangesNotice.tsx](https://github.com/Alfa-future-hack-okoAI/product/blob/main-final/frontend/src/components/ai-chat/CardChangesNotice.tsx) |
+| оценка карточки «полезно / не полезно» | BI `POST /cards/{card_id}/feedback`, тело `{useful, reason}` | ML `POST /v1/feedback` | — |
+| оценка ответа чата | нет | в ML такой оценки нет | — |
+
+Адреса BI начинаются с `/api/business-impact-service/v1`, адреса Insight — с `/api/insight-service/v1`. Таблица составлена по коду веток `main-final` 25.11.2026.
+
+## HTTP API ML
 
 Пути `/api/...` повторяют контракт бэкенда `front-api.md` (в git его нет) и типы фронтенда [src/types/news.ts](https://github.com/Alfa-future-hack-okoAI/frontend/blob/main/src/types/news.ts): параметры в camelCase. Пути `/v1/...` — те же данные с параметрами в snake_case.
 
@@ -193,12 +211,12 @@ uv sync && uv run python -X utf8 -m alfa_ml.api     # или: docker compose up 
 
 | Что | Как сейчас | Кому решить |
 |---|---|---|
-| `GET /api/ai/digest` из `front-api.md` | в ML нет; утренний разбор отдаёт сводка `GET /api/news/summary` | фронтенд: брать утренний разбор из сводки |
+| `GET /api/ai/digest` из `front-api.md` | в ML нет; в репозиториях фронтенда такого запроса тоже нет | не расходится |
 | `rank` | 1–10; в [src/types/news.ts](https://github.com/Alfa-future-hack-okoAI/frontend/blob/main/src/types/news.ts) в комментарии «1–5» | фронтенд: исправить комментарий; если шкала в интерфейсе рассчитана на 1–5, растянуть её до 10 |
 | `reasoningBasis.sourceCitations` | строки, как в типах фронтенда; подробности — в `details.citations` | не расходится |
 | `type: alfa_analytics` в ленте | отчёты Альфа-Банка в ленту не попадают, только как источники внутри карточек | обсудить |
-| Проверка доступа к `result_id` и компании | Демосборка фронтенда читает ML напрямую через nginx. Nginx проверяет только, что пользователь вошёл (`auth_request` в Account). Принадлежит ли пользователю `companyId` или `result_id` из запроса, не проверяет никто | Baben: пустить запросы фронтенда к ML через Business-Impact-Service, который проверяет JWT и принадлежность данных, или добавить такую проверку в nginx |
-| Business-Impact-Service | хранит результаты ML в PostgreSQL и проверяет JWT и принадлежность данных для своих `/v1/*` ([USER-AUTH.md](https://github.com/Alfa-future-hack-okoAI/Business-Impact-Service/blob/main/docs/USER-AUTH.md)); ML хранит свою копию в SQLite (`state/`) | не расходится |
+| Проверка доступа к данным компании | BI узнаёт у Account роль пользователя в компании и чужому отказывает ([access.py](https://github.com/Alfa-future-hack-okoAI/Business-Impact-Service/blob/main-final/src/modules/impacts/application/access.py)). Сам ML пользователя не проверяет. В `Deployment` 25.11.2026 путь `/api/ml-service/*` открыт снаружи: правка, которая его закрывает (`9c6aa59`), откачена 24.11 | Baben: вернуть `9c6aa59` при следующей выкладке |
+| Роль в оценке карточки | BI не передаёт `role` в `POST /v1/feedback`, ML подставляет `CEO`. Веса тем пользователя с другой ролью могут записаться не в тот профиль; запуском не проверено | Baben: передавать `role` |
 | Склейка дублей новостей | эвристика без LLM ([stories.py](https://github.com/Alfa-future-hack-okoAI/ml/blob/main-final/alfa_ml/stories.py)): общий шаблон + совпали ключевые поля его таблицы + 24 ч. На 736 новостях склеено 19 пересказов в 6 сюжетов, ложных склеек при ручном просмотре не найдено; сколько пересказов не склеено, не измерено | ML: измерить, если останется время |
 
 ## Проверить у себя
