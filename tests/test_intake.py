@@ -4,6 +4,8 @@ import json
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 
+from pamqp.commands import Basic
+
 from alfa_ml import consumer, intake, pipeline, service, store
 from alfa_ml.contracts import CollectedNews
 
@@ -36,18 +38,26 @@ def test_bad_news_is_rejected_with_reason():
 class _Msg:
     def __init__(self, body: bytes, message_id: str = "m-1"):
         self.body, self.message_id = body, message_id
+        self.acked, self.requeued = False, False
 
     @asynccontextmanager
-    async def process(self, requeue=False):
+    async def process(self, requeue=False, ignore_processed=False):
         yield
+        if not (ignore_processed and self.requeued):
+            self.acked = True
+
+    async def nack(self, *, requeue):
+        self.requeued = requeue
 
 
 class _Exchange:
     def __init__(self):
         self.sent = []
 
-    async def publish(self, message, routing_key):
+    async def publish(self, message, routing_key, *, mandatory):
+        assert mandatory
         self.sent.append(json.loads(message.body))
+        return Basic.Ack()
 
 
 def _event(news: CollectedNews, event_id: str) -> bytes:
@@ -67,9 +77,60 @@ def test_duplicate_news_does_not_call_model_twice(monkeypatch):
     a = pipeline.rules_article(_news(id="n-dup"), reason="x").model_copy(update={"parsed_by": "llm"})
     store.save_article(a)
     monkeypatch.setattr(service, "handle_news", lambda *a, **k: (_ for _ in ()).throw(AssertionError("повторный разбор")))
+    event_id = "e-dup-2"
+    store.mark(event_id, "n-dup", "duplicate", "новость уже разобрана")
     ex = _Exchange()
-    asyncio.run(consumer._news(_Msg(_event(_news(id="n-dup"), "e-dup-2")), ex))
+    asyncio.run(consumer._news(_Msg(_event(_news(id="n-dup"), event_id)), ex))
     assert ex.sent and ex.sent[0]["article"]["news_id"] == "n-dup"
+    assert store.seen(event_id)
+
+
+def test_processed_news_is_requeued_until_confirmed_without_rebuilding(monkeypatch):
+    news = _news(id="n-publish")
+    event_id = "e-publish"
+    raw = _event(news, event_id)
+    builds, publications = [], []
+
+    def handle(news, event_id):
+        builds.append(event_id)
+        store.save_article(pipeline.rules_article(news, reason="fixture"))
+        return {"cards": ["card-built-once"]}
+
+    async def skip_delay(*_):
+        pass
+
+    class Exchange:
+        async def publish(self, message, routing_key, *, mandatory):
+            assert mandatory
+            publications.append(message.body)
+            confirmations = [ConnectionError("publisher unavailable"), None, Basic.Ack()]
+            result = confirmations[len(publications) - 1]
+            if isinstance(result, Exception):
+                raise result
+            return result
+
+    monkeypatch.setattr(service, "handle_news", handle)
+    monkeypatch.setattr(consumer.asyncio, "sleep", skip_delay)
+    exchange = Exchange()
+
+    for _ in range(2):
+        message = _Msg(raw)
+        asyncio.run(consumer._news(message, exchange))
+        assert message.requeued and not message.acked
+        assert store.pending_news_publication(event_id) is not None
+        assert not store.seen(event_id)
+
+    message = _Msg(raw)
+    asyncio.run(consumer._news(message, exchange))
+    assert message.acked and not message.requeued and store.seen(event_id)
+    assert store.pending_news_publication(event_id) is None
+    assert builds == [event_id]
+    assert publications == [publications[0]] * 3
+    assert json.loads(publications[0])["cards"] == ["card-built-once"]
+
+    redelivery = _Msg(raw)
+    asyncio.run(consumer._news(redelivery, exchange))
+    assert redelivery.acked and len(publications) == 3
 
 
 def test_manual_news_is_checked_before_model():
