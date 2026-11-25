@@ -13,6 +13,9 @@ from alfa_ml.contracts import Card, ProcessedArticle, Profile
 _db = sqlite3.connect(config.STATE_DIR / "ml.sqlite", check_same_thread=False)
 _db.executescript("""
 create table if not exists events (event_id text primary key, news_id text, status text, error text, ts text);
+create table if not exists pending_news_publications (
+    event_id text primary key, body text not null, status text not null
+);
 create table if not exists articles (news_id text primary key, importance int, published_at text, json text);
 create table if not exists cards (card_id text primary key, event_id text, company_id text, score real,
                                   status text, published_at text, json text);
@@ -29,10 +32,13 @@ create table if not exists role_views (card_id text, version int, role text, jso
                                         primary key (card_id, version, role));
 create table if not exists feedback (card_id text, user_id text, useful int, reason text, ts text, primary key (card_id, user_id));
 create table if not exists summaries (summary_id text primary key, json text, ts text);
+create table if not exists legacy_result_summaries (
+    result_id text, reader text, summary_id text not null, primary key (result_id, reader)
+);
 create table if not exists chat_turns (conv text, ts text, role text, content text);
 create index if not exists chat_turns_conv on chat_turns (conv, ts);
 """)
-_lock = threading.Lock()
+_lock = threading.RLock()
 _article_revision = 0
 
 
@@ -55,14 +61,32 @@ def clock() -> datetime:
 
 
 def seen(event_id: str) -> bool:
+    # Старый обработчик отмечал duplicate с причиной до подтверждения RabbitMQ.
     with _lock:
-        return _db.execute("select 1 from events where event_id=? and status='done'", (event_id,)).fetchone() is not None
+        return _db.execute("select 1 from events where event_id=? and (status='done' or (status='duplicate' and error is null))",
+                           (event_id,)).fetchone() is not None
 
 
 def mark(event_id: str, news_id: str, status: str, error: str | None = None):
     with _lock:
         _db.execute("insert or replace into events values (?,?,?,?,?)", (event_id, news_id, status, error, _now()))
         _db.commit()
+
+
+def pending_news_publication(event_id: str) -> tuple[str, str] | None:
+    with _lock:
+        return _db.execute("select body, status from pending_news_publications where event_id=?", (event_id,)).fetchone()
+
+
+def save_news_publication(event_id: str, body: str, status: str):
+    with _lock, _db:
+        _db.execute("insert into pending_news_publications values (?,?,?)", (event_id, body, status))
+
+
+def finish_news_publication(event_id: str, news_id: str, status: str):
+    with _lock, _db:
+        _db.execute("insert or replace into events values (?,?,?,?,?)", (event_id, news_id, status, None, _now()))
+        _db.execute("delete from pending_news_publications where event_id=?", (event_id,))
 
 
 def save_summary(summary_id: str, body: dict):
@@ -135,11 +159,14 @@ def articles(since_hours: int = 72, min_importance: int = 3,
     return [ProcessedArticle.model_validate_json(r[0]) for r in rows]
 
 
-def article_counts(windows: dict[str, int], as_of: datetime) -> dict[str, int]:
+def article_counts(windows: dict[str, int], as_of: datetime, *, historical: bool = False) -> dict[str, int]:
+    query = "select count(*) from articles where published_at>=? and importance>=1"
+    cutoff = (as_of.isoformat(),) if historical else ()
+    if cutoff:
+        query += " and published_at<=?"
     with _lock:
         return {
-            period: _db.execute("select count(*) from articles where published_at>=? and importance>=1",
-                                ((as_of - timedelta(hours=hours)).isoformat(),)).fetchone()[0]
+            period: _db.execute(query, ((as_of - timedelta(hours=hours)).isoformat(), *cutoff)).fetchone()[0]
             for period, hours in windows.items()
         }
 
@@ -217,18 +244,81 @@ def presets() -> dict[str, Profile]:
     return out
 
 
+def _find_preset(available: dict[str, Profile], role: str) -> Profile | None:
+    key = role.strip().lower()
+    return next((p for name, p in available.items()
+                 if name.lower() == key or any(alias.lower() == key for alias in p.aliases)), None)
+
+
 def preset_for(role: str) -> Profile:
-    """Роль из другого сервиса («финансовый директор») → пресет (CFO). Неизвестная роль — CEO."""
-    ps, key = presets(), (role or "").strip().lower()
-    return next((p for r, p in ps.items() if r.lower() == key or key in [a.lower() for a in p.aliases]), ps["CEO"])
+    """Роль Account («финансовый директор») → пресет (CFO). Неизвестная роль — CEO."""
+    available = presets()
+    return _find_preset(available, role) or available["CEO"]
 
 
-def profile(profile_id: str, role: str = "CEO") -> Profile:
+def saved_profile(profile_id: str, *, as_of: str | None = None) -> Profile | None:
+    condition, params = "profile_id=?", [profile_id]
+    if as_of is not None:
+        condition += " AND ts<=?"
+        params.append(as_of)
     with _lock:
-        row = _db.execute("select json from profiles where profile_id=? order by version desc limit 1", (profile_id,)).fetchone()
-    if row:
-        return Profile.model_validate_json(row[0])
-    return preset_for(role).model_copy(update={"profile_id": profile_id, "version": 1})
+        row = _db.execute(f"select json from profiles where {condition} order by version desc limit 1", params).fetchone()
+    return Profile.model_validate_json(row[0]) if row else None
+
+
+def profile(profile_id: str, role: str = "CEO", *, as_of: str | None = None) -> Profile:
+    return saved_profile(profile_id, as_of=as_of) or preset_for(role).model_copy(
+        update={"profile_id": profile_id, "version": 1})
+
+
+def profile_write():
+    """Serialize profile changes and feedback, including their read-modify-write steps."""
+    return _lock
+
+
+def account_profile(profile_id: str, role: str) -> Profile:
+    """Use Account's role and preserve settings when a stored profile used another preset."""
+    available = presets()
+    target = _find_preset(available, role)
+    with _lock:
+        current = saved_profile(profile_id)
+        if current is None:
+            return (target or available["CEO"]).model_copy(update={"profile_id": profile_id, "version": 1})
+        if target is None or current.role == target.role:
+            return current
+
+        # Starting with the old preset, identify edits even when a later edit reset a field.
+        history = []
+        for (raw,) in _db.execute("SELECT json FROM profiles WHERE profile_id=? ORDER BY version DESC", (profile_id,)):
+            previous = Profile.model_validate_json(raw)
+            if previous.role != current.role:
+                break
+            history.append(previous)
+        baseline = available.get(current.role)
+        if baseline is not None:
+            history.append(baseline)
+        editable = ("focus_topics", "muted_templates", "pinned_events", "hidden_events", "block_order", "min_level")
+        edited = set(editable) if baseline is None else {
+            field for recent, older in zip(history, history[1:])
+            for field in editable if getattr(recent, field) != getattr(older, field)
+        }
+        weights = target.channel_weights.copy()
+        override_keys = set(current.channel_weights) if baseline is None else {
+            key for recent, older in zip(history, history[1:])
+            for key in recent.channel_weights.keys() | older.channel_weights.keys()
+            if recent.channel_weights.get(key) != older.channel_weights.get(key)
+        }
+        for key in override_keys:
+            if key in current.channel_weights:
+                weights[key] = current.channel_weights[key]
+            else:
+                weights.pop(key, None)
+        repaired = target.model_copy(deep=True, update={
+            "profile_id": profile_id, "version": current.version + 1,
+            "channel_weights": weights, "feedback_weights": current.feedback_weights,
+            **{field: getattr(current, field) for field in edited},
+        })
+        return save_profile(repaired)
 
 
 def save_profile(p: Profile) -> Profile:
@@ -256,6 +346,15 @@ def save_company(company_id: str, external_id: str | None, context_version: str 
         _db.execute("insert or replace into companies values (?,?,?,?,?)",
                     (company_id, external_id, context_version, json.dumps(raw, ensure_ascii=False, default=str), _now()))
         _db.commit()
+
+
+def company_keys(company_id: str) -> set[str]:
+    with _lock:
+        row = _db.execute(
+            "select company_id, external_id from companies where company_id=? or external_id=? "
+            "order by company_id=? desc, ts desc limit 1", (company_id, company_id, company_id),
+        ).fetchone()
+    return {key for key in row if key} if row else {company_id}
 
 
 def company_raw(company_id: str) -> dict | None:
@@ -315,10 +414,32 @@ def pending_draft(profile_id: str) -> dict | None:
 
 
 # ── результаты подготовки по запросу Account-Service и отправленные ответы ────
-def save_result(result_id: str, key: str, res: dict):
+def save_result(result_id: str, key: str, res: dict, snapshot: dict):
+    with _lock, _db:
+        _db.execute("insert into summaries values (?,?,?)",
+                    (snapshot["summaryId"], json.dumps(snapshot, ensure_ascii=False), _now()))
+        _db.execute("insert into results values (?,?,?,?)",
+                    (result_id, key, json.dumps(res, ensure_ascii=False), _now()))
+
+
+def legacy_result_summary(result_id: str, reader: str) -> dict | None:
     with _lock:
-        _db.execute("insert or replace into results values (?,?,?,?)", (result_id, key, json.dumps(res, ensure_ascii=False), _now()))
-        _db.commit()
+        row = _db.execute(
+            "select s.json from legacy_result_summaries r join summaries s on s.summary_id=r.summary_id "
+            "where r.result_id=? and r.reader=?", (result_id, reader),
+        ).fetchone()
+    return json.loads(row[0]) if row else None
+
+
+def remember_legacy_result_summary(result_id: str, reader: str, snapshot: dict) -> dict:
+    with _lock, _db:
+        if (existing := legacy_result_summary(result_id, reader)) is not None:
+            return existing
+        _db.execute("insert or ignore into summaries values (?,?,?)",
+                    (snapshot["summaryId"], json.dumps(snapshot, ensure_ascii=False), _now()))
+        _db.execute("insert into legacy_result_summaries values (?,?,?)",
+                    (result_id, reader, snapshot["summaryId"]))
+        return snapshot
 
 
 def result(result_id: str) -> dict | None:

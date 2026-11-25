@@ -55,3 +55,46 @@ def test_useful_raises_and_quality_reasons_do_not_touch_weights():
     other = f"u{uuid.uuid4().hex}"
     assert _vote(_card("fx_trade"), other, False, service.OFF_TOPIC) == {"fx_trade": 0.8}
     assert store.profile(f"{user}:{COMPANY}").feedback_weights == {"fx_trade": 1.1}   # у каждого свой профиль
+
+
+def test_first_finance_vote_uses_account_preset_for_both_company_keys():
+    user = f"u{uuid.uuid4().hex}"
+    canonical_company = str(uuid.uuid4())
+    store.save_company(canonical_company, COMPANY, "test", {})
+    card = _card()
+    client = TestClient(api.app)
+    vote = client.post("/v1/feedback", json={
+        "cardId": card.card_id, "userId": user, "useful": True, "role": "финансовый директор",
+    })
+    assert vote.status_code == 200
+    assert vote.json()["profile"]["feedbackWeights"] == {"key_rate": 1.1}
+    for company in (COMPANY, canonical_company):
+        profile = store.profile(f"{user}:{company}")
+        assert profile.role == "CFO"
+        assert profile.channel_weights["key_rate"] == 1.5
+        assert profile.feedback_weights == {"key_rate": 1.1}
+
+
+def test_existing_profile_repairs_role_and_preserves_preferences_and_votes():
+    user, card = f"u{uuid.uuid4().hex}", _card()
+    key = f"{user}:{COMPANY}"
+    assert _vote(card, user, True) == {"key_rate": 1.1}
+    wrong = store.profile(key)
+    assert wrong.role == "CEO"
+    edited, _ = service.apply_ops(wrong, [
+        {"op": "weight", "template": "key_rate", "value": 2.25},
+        {"op": "mute", "template": "regulation"},
+        {"op": "focus", "topic": "казначейство"},
+        {"op": "hide", "event_id": card.event_id},
+        {"op": "min_level", "value": "high"},
+        {"op": "block_order", "blocks": ["actions"]},
+    ])
+    repaired = store.account_profile(key, "CFO")
+    assert repaired.role == "CFO" and repaired.version == edited.version + 1
+    assert repaired.channel_weights == {"key_rate": 2.25, "fx_trade": 1.3, "regulation": 1.2}
+    assert repaired.feedback_weights == {"key_rate": 1.1}
+    assert repaired.muted_templates == ["regulation"] and repaired.focus_topics == ["казначейство"]
+    assert repaired.hidden_events == [card.event_id] and repaired.min_level == "high"
+    assert repaired.block_order == edited.block_order
+    assert store.account_profile(key, "финансовый директор").version == repaired.version
+    assert store.user_feedback(user) == [(card.card_id, True, None)]

@@ -85,3 +85,70 @@ def test_rebuild_endpoint_returns_card_and_changes(monkeypatch):
     body = r.json()
     assert body["card_id"] == old.card_id and body["version"] == 2          # поля карточки — как раньше
     assert body["changes"]["blocks"]["what_happened"]["added"] == ["Новый вывод"]
+
+
+def test_article_without_card_is_sent_to_model_and_separates_cache_by_event(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from alfa_ml import api
+    from alfa_ml.contracts import ProcessedArticle, Sentence
+
+    news_ids = [uuid.uuid4(), uuid.uuid4()]
+    for index, identifier in enumerate(news_ids):
+        url = f"https://example.test/news/{index}"
+        store.save_article(ProcessedArticle(
+            news_id=identifier.hex, event_id=identifier.hex, source="demo", summary="Содержание",
+            title=f"Новость {index}", url=url, published_at=datetime.now(timezone.utc), importance=4,
+            sentences=[Sentence(id=f"news:{identifier.hex}:s1", kind="news", doc=f"Новость {index}",
+                                text=f"Подробности публикации {index}")],
+        ))
+    selected = []
+
+    def ask(name, **kwargs):
+        if name == "chat_router":
+            return {"class": "question"}, {}
+        selected.append((kwargs["selected_news"], kwargs["history"]))
+        assert kwargs["sources"][0].text.startswith("Подробности публикации")
+        return {"answer": "Ответ.", "claims": []}, {"model": "fixture"}
+
+    monkeypatch.setattr(pipeline, "ask", ask)
+    monkeypatch.setattr(service.sources, "search_alfa", lambda *args, **kwargs: [])
+    client = TestClient(api.app)
+    history = [{"role": "user", "content": "Предыдущий вопрос"}]
+    for index, identifier in enumerate(news_ids):
+        result = client.post("/v1/chat", json={
+            "companyId": data.demo_companies()[0], "userId": str(news_ids[0]), "message": "Что произошло?",
+            "history": history, "contextFeedItemId": str(identifier),
+        })
+        assert result.status_code == 200
+        response = result.json()
+        assert response["citations"][0]["url"] == f"https://example.test/news/{index}"
+        assert response["citations"][0]["quote"] == f"Подробности публикации {index}"
+        assert "Выбранная публикация [N1]" in response["content"]
+    assert selected == [("Новость 0", history), ("Новость 1", history)]
+
+
+def test_article_without_card_works_without_model_and_handles_unknown_news(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from alfa_ml import api, llm
+    from alfa_ml.contracts import ProcessedArticle
+
+    event = str(uuid.uuid4())
+    store.save_article(ProcessedArticle(
+        news_id=event, event_id=event, title="Архивная публикация", source="demo",
+        url="https://example.test/archive", published_at=None, summary="Содержание архивной новости", importance=3,
+    ))
+    def unavailable(*args, **kwargs):
+        raise llm.LLMError("offline")
+    monkeypatch.setattr(pipeline, "ask", unavailable)
+    monkeypatch.setattr(service.sources, "search_alfa", lambda *args, **kwargs: [])
+    client = TestClient(api.app)
+    request = {"companyId": data.demo_companies()[0], "message": "Что произошло?", "contextFeedItemId": event}
+    response = client.post("/v1/chat", json=request).json()
+    assert response["generated_by"] == "rules"
+    assert response["citations"][0]["url"] == "https://example.test/archive"
+    assert "Содержание архивной новости" in response["content"]
+    response = client.post("/v1/chat", json={**request, "contextFeedItemId": str(uuid.uuid4())}).json()
+    assert "Выбранная публикация пока недоступна" in response["content"]
+    assert response["citations"] == []
