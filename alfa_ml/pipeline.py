@@ -533,8 +533,9 @@ def quote_as_fact(c: Claim) -> bool:
 
 def fix_unconfirmed_facts(card: Card) -> dict:
     """То же правило для готовой карточки (tools/fix_stored_facts.py): факты с grounded = False — цитатой в «Что
-    произошло», гипотезой в остальных блоках. Меняет card на месте, возвращает счётчики."""
-    n = {"quoted": 0, "dropped": 0, "demoted": 0}
+    произошло», гипотезой в остальных блоках; позиция банка с неподтверждённым пересказом — гипотезой, как в build_card.
+    Меняет card на месте, возвращает счётчики."""
+    n = {"quoted": 0, "dropped": 0, "demoted": 0, "bank": 0}
     for b in ("what_happened", "why_important", "consequences", "actions", "bank_view"):
         kept = []
         for x in getattr(card, b):
@@ -550,6 +551,15 @@ def fix_unconfirmed_facts(card: Card) -> dict:
                     x.kind, x.quote = "hypothesis", None
                     card.hypotheses.append(x)
                     n["demoted"] += 1
+                    continue
+            elif x.kind == "bank" and x.grounded is False:
+                x.quote = None
+                n["bank"] += 1
+                if b == "actions":
+                    x.kind = "ai"
+                else:
+                    x.kind = "hypothesis"
+                    card.hypotheses.append(x)
                     continue
             kept.append(x)
         setattr(card, b, kept)
