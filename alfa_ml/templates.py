@@ -81,6 +81,15 @@ def load_all() -> dict[str, Template]:
     return out
 
 
+def visible(keys: set[str]) -> dict[str, Template]:
+    """Шаблоны, которые видит компания (keys — её id в разных сервисах): командные и свои, без шаблонов других компаний."""
+    return {i: t for i, t in load_all().items() if not t.scope or keys & set(t.scope)}
+
+
+def owned_by_other(old: "Template | None", scope: list[str] | None) -> bool:
+    return bool(old and old.author != "team" and old.scope and scope is not None and not set(old.scope) & set(scope))
+
+
 def team_templates() -> list[Template]:
     """Шаблоны команды — только они идут в общий разбор каждой новости (pipeline.process_article)."""
     return [t for t in load_all().values() if t.author == "team"]
@@ -119,6 +128,8 @@ def save(text: str, author: str, scope: list[str] | None = None) -> Template:
     old = load_all().get(t.id)
     if old and old.author == "team" and author != "team":
         raise ValueError(f"шаблон «{t.id}» принадлежит команде; выберите другой id")
+    if owned_by_other(old, scope):           # тот же id у другой компании: не перезаписываем чужой шаблон
+        raise ValueError(f"шаблон «{t.id}» уже есть у другой компании; выберите другой id")
     t = t.model_copy(update={"version": max(t.version, old.version + 1) if old else t.version, "author": author,
                              **({"scope": scope} if scope is not None else {})})
     if t.author != "team" and not t.scope:   # без scope шаблон пользователя срабатывал бы для всех компаний

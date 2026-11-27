@@ -347,9 +347,9 @@ def patch_profile(profile_id: str, ops: list[dict] = Body(...), role: str = "CEO
     return {"profile": p, "applied": done}
 
 
-@app.get("/v1/templates")
-def templates():
-    return tpl.load_all()
+@app.get("/v1/templates", summary="Шаблоны; с company_id — только командные и шаблоны этой компании")
+def templates(company_id: str | None = None):
+    return tpl.visible(store.company_keys(company_id)) if company_id else tpl.load_all()
 
 
 def _author(author: str | None, token: str | None) -> str:
@@ -372,8 +372,9 @@ def add_template(yaml_text: str = Body(..., media_type="text/plain"), author: st
 
 
 @app.get("/v1/features", summary="Реестр признаков компании: имя, формула, исходные поля, кто добавил")
-def feature_registry():
-    return {"features": features.load_all(), "raw_fields": sorted(data.RAW_FIELDS)}
+def feature_registry(company_id: str | None = None):
+    feats = features.visible(store.company_keys(company_id)) if company_id else features.load_all()
+    return {"features": feats, "raw_fields": sorted(data.RAW_FIELDS)}
 
 
 @app.post("/v1/features", summary="Добавить признак (YAML). Проверяются формула и имена полей")

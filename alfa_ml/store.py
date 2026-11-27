@@ -43,7 +43,7 @@ _article_revision = 0
 
 
 def _now():
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(timezone.utc).isoformat(timespec="microseconds")   # одна длина строки: сравнение строк = сравнение времени
 
 
 def clock() -> datetime:
@@ -109,9 +109,9 @@ def add_chat_turn(conv: str, role: str, content: str):
 
 
 def user_turns_since(conv: str, ts: str) -> int:
-    """Сколько сообщений пользователя в разговоре сохранено после момента ts."""
+    """Сколько сообщений пользователя в разговоре сохранено в момент ts или позже (часы Windows тикают раз в ~15 мс)."""
     with _lock:
-        return _db.execute("select count(*) from chat_turns where conv=? and role='user' and ts>?", (conv, ts)).fetchone()[0]
+        return _db.execute("select count(*) from chat_turns where conv=? and role='user' and ts>=?", (conv, ts)).fetchone()[0]
 
 
 def chat_history(conv: str, n: int = 6) -> list[dict]:

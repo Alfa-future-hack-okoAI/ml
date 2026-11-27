@@ -802,12 +802,14 @@ _EVENT_OP_TEXT = {"pin": "новость закреплена", "hide": "нов�
                   "unhide": "новость возвращена в ленту"}
 
 
-def apply_ops(p: Profile, ops: list[dict], skipped: list[str] | None = None) -> tuple[Profile, list[str]]:
-    """skipped — сюда пишется, какие операции не выполнены и почему (по-русски, для ответа чата)."""
+def apply_ops(p: Profile, ops: list[dict], skipped: list[str] | None = None,
+              company_id: str | None = None) -> tuple[Profile, list[str]]:
+    """skipped — сюда пишется, какие операции не выполнены и почему (по-русски, для ответа чата).
+    company_id — темы ищутся только среди шаблонов, которые видит эта компания."""
     with store.profile_write():
         current = store.saved_profile(p.profile_id)
         return _apply_ops(current if current and current.version >= p.version else p, ops,
-                          skipped if skipped is not None else [])
+                          skipped if skipped is not None else [], company_id)
 
 
 def _weight_text(title: str, v: float) -> str:
@@ -815,8 +817,8 @@ def _weight_text(title: str, v: float) -> str:
     return f"тема «{title}» — {how} (вес {v:g}, обычный — 1)"
 
 
-def _apply_ops(p: Profile, ops: list[dict], skipped: list[str]) -> tuple[Profile, list[str]]:
-    known = tpl.load_all()
+def _apply_ops(p: Profile, ops: list[dict], skipped: list[str], company_id: str | None = None) -> tuple[Profile, list[str]]:
+    known = tpl.visible(store.company_keys(company_id)) if company_id else tpl.load_all()
     q = p.model_copy(deep=True)
     done = []
     title = lambda t: known[t].title if t in known else str(t)
@@ -935,7 +937,8 @@ def make_draft(kind: str, request: str, company_id: str, profile_id: str, *, dea
                conv: str | None = None) -> dict:
     """LLM пишет YAML по просьбе, код проверяет; при ошибке — одна попытка исправить. Применяется только после подтверждения."""
     example = (config.TEMPLATES_DIR / "key_rate.yaml").read_text(encoding="utf-8")
-    feats = features.load_all()
+    keys = store.company_keys(company_id)
+    feats = features.visible(keys)            # в промпт — без признаков других компаний
     error, text = None, ""
     for _ in (1, 2):
         if kind == "template":
@@ -953,6 +956,7 @@ def make_draft(kind: str, request: str, company_id: str, profile_id: str, *, dea
             error = str(e)
             continue
         # командное пользователь не перезаписывает: это видно ещё на черновике, а не при сохранении
+        obj, text = _free_name(kind, obj, text, company_id)
         old = tpl.load_all().get(obj.id) if kind == "template" else next((f for f in feats if f.name == obj.name), None)
         if old and old.author == "team":
             error = (f"«{obj.id if kind == 'template' else obj.name}» — командный {'шаблон' if kind == 'template' else 'признак'}, "
@@ -967,6 +971,26 @@ def make_draft(kind: str, request: str, company_id: str, profile_id: str, *, dea
     if not error and kind == "template":
         d["preview"] = obj.model_dump()
     return {**d, "draft_id": did, "kind": kind, "status": "invalid" if error else "pending"}
+
+
+def _free_name(kind: str, obj, text: str, company_id: str):
+    """Тот же id у шаблона (имя у признака) другой компании — черновику даётся свободное: _2, _3…
+    Иначе сохранение перезаписало бы чужой шаблон (прогон 28.11: финдиректор переписал шаблон собственника)."""
+    key = "id" if kind == "template" else "name"
+    taken = set(tpl.load_all()) if kind == "template" else {f.name for f in features.load_all()}
+    mine = lambda x: (x.author == "team" or not x.scope or bool(store.company_keys(company_id) & set(x.scope)))
+    lookup = (lambda n: tpl.load_all().get(n)) if kind == "template" else \
+        (lambda n: next((f for f in features.load_all() if f.name == n), None))
+    base = getattr(obj, key)
+    if not (old := lookup(base)) or mine(old):
+        return obj, text
+    n = 2
+    while f"{base}_{n}" in taken:
+        n += 1
+    d = yaml.safe_load(text)
+    d[key] = f"{base}_{n}"
+    text = yaml.safe_dump(d, allow_unicode=True, sort_keys=False)
+    return (tpl.validate(text) if kind == "template" else features.validate(text, data.RAW_FIELDS)), text
 
 
 def apply_draft(draft_id: str) -> dict:
@@ -1184,7 +1208,7 @@ HELP_TEXT = ("Я отвечаю на вопросы по новостям из �
 def settings_text(company_id: str, p: Profile) -> str:
     """Текущие настройки словами, без модели: что скрыто, что выше или ниже в ленте, свои шаблоны, правки о компании."""
     q = store.saved_profile(p.profile_id) or p
-    temps = tpl.load_all()
+    temps = tpl.visible(store.company_keys(company_id))
     name = lambda t: f"«{temps[t].title}»" if t in temps else f"«{t}»"
     lines = [f"Фильтр по уровню: {MIN_LEVEL_TEXT[q.min_level]}."]
     if q.muted_templates:
@@ -1268,10 +1292,11 @@ def _chat(company_id: str, p: Profile, message: str, card_id: str | None = None,
         trace.append({"step": "apply_draft", "draft_id": pending["draft_id"], **res})
         return {"content": applied_text(res), "applied": res, "trace": trace}
     if cls == "preference":
-        out, _ = pl.ask("chat_preference", message=message, templates=list(tpl.load_all().values()), history=history,
+        out, _ = pl.ask("chat_preference", message=message, templates=list(tpl.visible(store.company_keys(company_id)).values()),
+                        history=history,
                         deadline=deadline)
         skipped = []
-        q, done = apply_ops(p, out.get("ops", []) or [], skipped)
+        q, done = apply_ops(p, out.get("ops", []) or [], skipped, company_id)
         trace.append({"step": "preference_ops", "ops": out.get("ops"), "applied": done, "skipped": skipped,
                       "profile_version": q.version})
         return {"content": result_text(done, skipped, out.get("reason")), "profile": q.model_dump(), "trace": trace}

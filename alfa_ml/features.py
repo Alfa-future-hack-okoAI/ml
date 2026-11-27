@@ -93,6 +93,11 @@ def load_all() -> list[Feature]:
     return out
 
 
+def visible(keys: set[str]) -> list[Feature]:
+    """Признаки, которые видит компания: командные и свои, без признаков других компаний."""
+    return [f for f in load_all() if not f.scope or keys & set(f.scope)]
+
+
 def names() -> set[str]:
     return {f.name for f in load_all()}
 
@@ -179,6 +184,8 @@ def save(ft: Feature) -> Feature:
         raise ValueError("признак пользователя действует только для его компании: укажите company_id")
     if old and old.author == "team":
         raise ValueError(f"признак «{ft.name}» задан командой; выберите другое имя")
+    if old and old.scope and not set(old.scope) & set(ft.scope):
+        raise ValueError(f"признак «{ft.name}» уже есть у другой компании; выберите другое имя")
     ft = ft.model_copy(update={"version": (old.version + 1) if old else 1})
     hist = config.STATE_DIR / "user_features_history"
     hist.mkdir(exist_ok=True)
