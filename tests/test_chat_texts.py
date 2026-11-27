@@ -63,3 +63,16 @@ def test_old_value_is_formatted():
     uid = data.demo_companies()[0]
     done = service.apply_company_ops(uid, [{"op": "set_company_field", "field": "revenue", "value": 6e8}], by="test")
     assert ".0," not in done[0] and "₽" in done[0]
+
+
+def test_topic_word_can_be_muted_and_focus_removed(monkeypatch):
+    from alfa_ml.contracts import Card, Claim
+    monkeypatch.setattr(service.store, "save_profile", lambda p: p)
+    p = Profile(profile_id="p", role="CFO", title="x", focus_topics=["ставка"])
+    q, done = service.apply_ops(p, [{"op": "mute_topic", "topic": "Крипт"}, {"op": "unfocus", "topic": "Ставка"}])
+    assert q.muted_topics == ["Крипт"] and q.focus_topics == [] and len(done) == 2
+    card = Card.model_construct(event_id="e", level="high", score=1.0, channels=[], event_table=[], factors=[],
+                                what_happened=[Claim.model_construct(text="Биржа запустила криптовалютные фьючерсы")],
+                                why_important=[], consequences=[])
+    assert service.view(card, q) is None
+    assert service.view(card, p.model_copy(update={"focus_topics": []})) is not None

@@ -136,7 +136,7 @@ def _pick(sel: Selection, uid: str, company: dict, p: Profile) -> tuple[list, li
         chans = pl.channels(a, uid, company)
         level = max((LEVELS[c.level] for c in chans), default=1)
         tids = {c.template_id for c in chans} or {h.template_id for h in a.templates}
-        if level < LEVELS[p.min_level] or tids <= set(p.muted_templates):
+        if level < LEVELS[p.min_level] or tids <= set(p.muted_templates) or mentions(a.title, p.muted_topics):
             skipped.append({"event_id": a.event_id, "score": m.score, "reason": "профиль роли скрыл бы карточку"})
             continue
         chosen.append((m, a))
@@ -449,15 +449,22 @@ def _feedback_weights(user_id: str, company_keys: set[str]) -> dict[str, float]:
     return {t: v for t, v in sorted(w.items()) if v != 1.0}
 
 
+def mentions(text: str, topics: list[str]) -> bool:
+    text = text.lower()
+    return any(t.lower() in text for t in topics if t.strip())
+
+
 def view(card: Card, p: Profile) -> ProfileView | None:
     if card.event_id in p.hidden_events or LEVELS[card.level] < LEVELS[p.min_level]:
         return None
     tids = card_templates(card)
     if tids and tids <= set(p.muted_templates):
         return None
+    text = " ".join(c.text for blk in (card.what_happened, card.why_important, card.consequences) for c in blk)
+    if mentions(text, p.muted_topics):
+        return None
     weight = max((p.channel_weights.get(t, 1.0) * p.feedback_weights.get(t, 1.0) for t in tids), default=1.0)
-    text = " ".join(c.text for blk in (card.what_happened, card.why_important, card.consequences) for c in blk).lower()
-    focus = 1.25 if any(t.lower() in text for t in p.focus_topics) else 1.0
+    focus = 1.25 if mentions(text, p.focus_topics) else 1.0
     pinned = 10.0 if card.event_id in p.pinned_events else 0.0
     rank = round(card.score * weight * focus * (0.8 + 0.2 * LEVELS[card.level]) + pinned, 3)
     return ProfileView(profile_id=p.profile_id, profile_version=p.version, rank=rank, card=card, blocks=p.block_order)
@@ -542,7 +549,7 @@ def data_used(c: Card, p: Profile | None = None) -> dict:
         "matchFactors": [{"why": f.why, "weight": f.weight, "sourceIds": f.source_ids} for f in c.factors],
         "templates": sorted({f"{ch.template_id}" for ch in c.channels} | {v.template_id for v in c.event_table}),
         "profile": ({"id": p.profile_id, "version": p.version, "weights": p.channel_weights,
-                     "feedbackWeights": p.feedback_weights, "focus": p.focus_topics,
+                     "feedbackWeights": p.feedback_weights, "focus": p.focus_topics, "mutedTopics": p.muted_topics,
                      "muted": p.muted_templates, "minLevel": p.min_level} if p else None),
         "contextVersion": c.context_version, "cardVersion": c.version, "instruction": c.instruction,
     }
@@ -839,6 +846,28 @@ def _apply_ops(p: Profile, ops: list[dict], skipped: list[str]) -> tuple[Profile
                 skipped.append(f"«{topic}» уже в фокусе")
                 continue
             q.focus_topics.append(topic); done.append(f"новости про «{topic}» — выше в ленте")
+        elif kind == "unfocus" and op.get("topic"):
+            topic = str(op["topic"]).strip().lower()
+            hit = [x for x in q.focus_topics if x.lower() == topic]
+            if not hit:
+                skipped.append(f"«{op['topic']}» не было среди особых тем")
+                continue
+            q.focus_topics = [x for x in q.focus_topics if x not in hit]
+            done.append(f"новости про «{hit[0]}» больше не поднимаются выше")
+        elif kind == "mute_topic" and op.get("topic"):
+            topic = str(op["topic"]).strip()
+            if topic.lower() in (x.lower() for x in q.muted_topics):
+                skipped.append(f"новости про «{topic}» уже скрыты")
+                continue
+            q.muted_topics.append(topic); done.append(f"новости, где упоминается «{topic}», скрыты из ленты")
+        elif kind == "unmute_topic" and op.get("topic"):
+            topic = str(op["topic"]).strip().lower()
+            hit = [x for x in q.muted_topics if x.lower() == topic]
+            if not hit:
+                skipped.append(f"новости про «{op['topic']}» не были скрыты")
+                continue
+            q.muted_topics = [x for x in q.muted_topics if x not in hit]
+            done.append(f"новости про «{hit[0]}» снова показываются")
         elif kind == "block_order" and set(op.get("blocks", [])) <= set(p.block_order) and op.get("blocks"):
             q.block_order = op["blocks"] + [b for b in p.block_order if b not in op["blocks"]]
             done.append("порядок блоков карточки изменён")
@@ -1166,6 +1195,8 @@ def settings_text(company_id: str, p: Profile) -> str:
             f"{name(t)} — {'выше' if v > 1 else 'ниже'} (вес {v:g})" for t, v in ws.items()) + ".")
     if q.focus_topics:
         lines.append("Особые темы (выше в ленте): " + ", ".join(f"«{t}»" for t in q.focus_topics) + ".")
+    if q.muted_topics:
+        lines.append("Скрыты новости со словами: " + ", ".join(f"«{t}»" for t in q.muted_topics) + ".")
     if q.block_order != Profile.model_fields["block_order"].default:
         lines.append("Порядок блоков в карточке: " + ", ".join(BLOCK_TEXT.get(b, b) for b in q.block_order) + ".")
     if q.pinned_events or q.hidden_events:

@@ -303,7 +303,7 @@ def account_profile(profile_id: str, role: str) -> Profile:
         baseline = available.get(current.role)
         if baseline is not None:
             history.append(baseline)
-        editable = ("focus_topics", "muted_templates", "pinned_events", "hidden_events", "block_order", "min_level")
+        editable = ("focus_topics", "muted_topics", "muted_templates", "pinned_events", "hidden_events", "block_order", "min_level")
         edited = set(editable) if baseline is None else {
             field for recent, older in zip(history, history[1:])
             for field in editable if getattr(recent, field) != getattr(older, field)
