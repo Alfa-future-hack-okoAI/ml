@@ -291,7 +291,8 @@ def _template_sentence(ch: Channel) -> list[Sentence]:
     vals = ", ".join(f"{k} = {v}" for k, v in ch.inputs.items())
     for i in ch.source_ids:
         if i.startswith("template:"):
-            out.append(Sentence(id=i, kind="template", doc=f"Шаблон {ch.template_id}",
+            t = tpl.load_all().get(ch.template_id)
+            out.append(Sentence(id=i, kind="template", doc=f"Шаблон «{t.title if t else ch.template_id}»",
                                 text=f"Правило «{ch.channel}»: {ch.because}. Условие «{ch.when}» выполнено: {vals}."))
     return out
 

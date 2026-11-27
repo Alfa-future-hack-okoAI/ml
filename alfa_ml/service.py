@@ -788,39 +788,69 @@ def company_view(company_id: str) -> dict:
 
 
 # ── операции изменения: профиль показа (закрытый список) ────────────────────
-def apply_ops(p: Profile, ops: list[dict]) -> tuple[Profile, list[str]]:
+MIN_LEVEL_TEXT = {"low": "показываются все карточки", "medium": "показываются карточки среднего и высокого уровня",
+                  "high": "показываются только карточки высокого уровня"}
+_EVENT_OP_TEXT = {"pin": "новость закреплена", "hide": "новость скрыта", "unpin": "новость откреплена",
+                  "unhide": "новость возвращена в ленту"}
+
+
+def apply_ops(p: Profile, ops: list[dict], skipped: list[str] | None = None) -> tuple[Profile, list[str]]:
+    """skipped — сюда пишется, какие операции не выполнены и почему (по-русски, для ответа чата)."""
     with store.profile_write():
         current = store.saved_profile(p.profile_id)
-        return _apply_ops(current if current and current.version >= p.version else p, ops)
+        return _apply_ops(current if current and current.version >= p.version else p, ops,
+                          skipped if skipped is not None else [])
 
 
-def _apply_ops(p: Profile, ops: list[dict]) -> tuple[Profile, list[str]]:
+def _weight_text(title: str, v: float) -> str:
+    how = "выше в ленте" if v > 1 else "ниже в ленте" if v < 1 else "как обычно"
+    return f"тема «{title}» — {how} (вес {v:g}, обычный — 1)"
+
+
+def _apply_ops(p: Profile, ops: list[dict], skipped: list[str]) -> tuple[Profile, list[str]]:
     known = tpl.load_all()
     q = p.model_copy(deep=True)
     done = []
+    title = lambda t: known[t].title if t in known else str(t)
     for op in ops:
         kind, t = op.get("op"), op.get("template")
         if kind == "weight" and t in known:
-            q.channel_weights[t] = max(0.0, min(3.0, float(op.get("value", 1))))
-            done.append(f"вес «{known[t].title}» = {q.channel_weights[t]}")
+            try:
+                v = max(0.0, min(3.0, float(op.get("value", 1))))
+            except (TypeError, ValueError):
+                skipped.append(f"не понял, насколько изменить вес темы «{title(t)}»")
+                continue
+            q.channel_weights[t] = v
+            done.append(_weight_text(title(t), v))
         elif kind == "mute" and t in known and t not in q.muted_templates:
-            q.muted_templates.append(t); done.append(f"скрыта тема «{known[t].title}»")
+            q.muted_templates.append(t); done.append(f"скрыта тема «{title(t)}»")
+        elif kind == "mute" and t in q.muted_templates:
+            skipped.append(f"тема «{title(t)}» уже скрыта")
         elif kind == "unmute" and t in q.muted_templates:
-            q.muted_templates.remove(t); done.append(f"возвращена тема «{known[t].title}»")
+            q.muted_templates.remove(t); done.append(f"возвращена тема «{title(t)}»")
+        elif kind == "unmute" and t:
+            skipped.append(f"тема «{title(t)}» не была скрыта")
+        elif kind in ("weight", "mute", "unmute") and t:
+            skipped.append(f"темы «{t}» среди ваших тем нет")
         elif kind == "focus" and op.get("topic"):
-            q.focus_topics.append(str(op["topic"])); done.append(f"фокус на «{op['topic']}»")
+            topic = str(op["topic"]).strip()
+            if topic.lower() in (x.lower() for x in q.focus_topics):
+                skipped.append(f"«{topic}» уже в фокусе")
+                continue
+            q.focus_topics.append(topic); done.append(f"новости про «{topic}» — выше в ленте")
         elif kind == "block_order" and set(op.get("blocks", [])) <= set(p.block_order) and op.get("blocks"):
-            q.block_order = op["blocks"] + [b for b in p.block_order if b not in op["blocks"]]; done.append("порядок блоков изменён")
+            q.block_order = op["blocks"] + [b for b in p.block_order if b not in op["blocks"]]
+            done.append("порядок блоков карточки изменён")
         elif kind == "min_level" and op.get("value") in LEVELS:
-            q.min_level = op["value"]; done.append(f"минимальный уровень — {op['value']}")
+            q.min_level = op["value"]; done.append(MIN_LEVEL_TEXT[op["value"]])
         elif kind in ("pin", "hide") and op.get("event_id"):
             lst = q.pinned_events if kind == "pin" else q.hidden_events
             if op["event_id"] not in lst:
-                lst.append(op["event_id"]); done.append(f"{kind} {op['event_id']}")
+                lst.append(op["event_id"]); done.append(_EVENT_OP_TEXT[kind])
         elif kind in ("unpin", "unhide") and op.get("event_id"):
             lst = q.pinned_events if kind == "unpin" else q.hidden_events
             if op["event_id"] in lst:
-                lst.remove(op["event_id"]); done.append(f"{kind} {op['event_id']}")
+                lst.remove(op["event_id"]); done.append(_EVENT_OP_TEXT[kind])
     if done:
         q.version = p.version + 1
         store.save_profile(q)
@@ -828,22 +858,34 @@ def _apply_ops(p: Profile, ops: list[dict]) -> tuple[Profile, list[str]]:
 
 
 # ── операции изменения: данные компании (правки пользователя слоем поверх исходных) ──
-def apply_company_ops(company_id: str, ops: list[dict], by: str) -> list[str]:
+def apply_company_ops(company_id: str, ops: list[dict], by: str, skipped: list[str] | None = None) -> list[str]:
+    skipped = skipped if skipped is not None else []
     rows = {r.name: r for r in data.context(company_id)[2]}
     editable = {f.name for f in features.load_all() if f.editable}
+    shown = lambda v: "не указано" if v in (None, "", []) else features._fmt(v)
     done = []
     for op in ops:
         kind, name = op.get("op"), op.get("field")
+        title = rows[name].title if name in rows else name
         if kind == "set_company_field" and name in editable and "value" in op:
             o = store.add_override(company_id, {"name": name, "value": op["value"], "note": op.get("note"), "by": by})
             old = rows[name].value if name in rows else None
-            done.append(f"«{rows[name].title if name in rows else name}»: {old!r} → {op['value']!r} (правка v{o['version']})")
+            done.append(f"«{title}»: было {shown(old)}, стало {shown(op['value'])} (правка №{o['version']})")
+        elif kind == "set_company_field" and name and isinstance(op.get("value"), (str, int, float)) and str(op["value"]).strip():
+            # поле считается из данных банка и вручную не меняется; уточнение не теряем — оно идёт в заметки,
+            # которые модель видит рядом с данными
+            text = f"Пользователь уточнил: {title} — {op['value']}"
+            o = store.add_override(company_id, {"name": "user_notes", "value": text, "by": by})
+            done.append(f"«{title}» считается по данным банка и вручную не меняется — "
+                        f"ваше значение {shown(op['value'])} сохранено как уточнение (правка №{o['version']})")
         elif kind == "add_company_note" and op.get("text"):
             o = store.add_override(company_id, {"name": "user_notes", "value": str(op["text"]), "by": by})
-            done.append(f"добавлено уточнение о компании (правка v{o['version']}): {op['text']}")
+            done.append(f"сохранено уточнение о компании: {op['text']} (правка №{o['version']})")
         elif kind == "revert" and isinstance(op.get("version"), int):
             store.add_override(company_id, {"name": "_revert", "reverts": op["version"], "by": by})
-            done.append(f"отменена правка v{op['version']}")
+            done.append(f"отменена правка №{op['version']}")
+        elif kind == "set_company_field" and name:
+            skipped.append(f"«{title}» вручную не меняется")
     return done
 
 
@@ -906,7 +948,7 @@ def apply_draft(draft_id: str) -> dict:
     else:
         ft = features.validate(d["yaml"], data.RAW_FIELDS).model_copy(update={"author": author, "scope": scope})
         ft = features.save(ft)
-        res = {"applied": "feature", "name": ft.name, "version": ft.version, "scope": scope}
+        res = {"applied": "feature", "name": ft.name, "title": ft.title, "version": ft.version, "scope": scope}
     store.save_draft(draft_id, d["kind"], "applied", {k: v for k, v in d.items() if k not in ("status", "kind", "draft_id")})
     return res
 
@@ -999,6 +1041,64 @@ def changes_text(ch: dict) -> str:
     return ("Изменилось: " + "; ".join(parts) + ".") if parts else "Выводы не изменились."
 
 
+# ── тексты ответов чата: только по-русски, без имён операций и внутренних id ──
+def _cap(s: str) -> str:
+    s = (s or "").strip()
+    return s[:1].upper() + s[1:]
+
+
+def result_text(done: list[str], failed: list[str], reason: str | None = None) -> str:
+    """«Готово» — только про сделанное; несделанное — отдельной фразой с причиной."""
+    out = []
+    if done:
+        out.append("Готово: " + "; ".join(done) + ".")
+    if failed:
+        out.append("Не сделано: " + "; ".join(failed) + ".")
+    reason = (reason or "").strip()
+    if reason and not done:
+        out.append(_cap(reason))
+    if not out:
+        out.append("Не получилось понять, что изменить. Можно поднять или опустить тему в ленте, скрыть или вернуть тему, "
+                   "показывать только важное, уточнить данные компании, создать, изменить или удалить свой шаблон. "
+                   "Спросите «какие у меня настройки?», чтобы увидеть текущие.")
+    return " ".join(out)
+
+
+def draft_text(d: dict) -> str:
+    """Черновик целиком словами: пользователь видит, что подтверждает (фронту не нужно отдельно его рисовать)."""
+    pv = d.get("preview")
+    if not pv:
+        return "черновик готов — ответьте «применить», чтобы сохранить, или «отмена»"
+    lines = [f"черновик шаблона «{pv['title']}» готов. Когда срабатывает: {pv['description'].strip()}"]
+    lv = {"low": "низкий", "medium": "средний", "high": "высокий"}
+    for r in pv.get("rules", []):
+        lines.append(f"— {STATUS_LABELS.get(r['status'], r['status']).lower()} ({lv.get(r['level'], r['level'])} уровень), "
+                     f"«{r['channel']}»: {r['because']}")
+    lines.append("Ответьте «применить», чтобы сохранить, или «отмена»")
+    return "\n".join(lines)
+
+
+def draft_error_text(err: str | None) -> str:
+    """Ошибка проверки черновика словами пользователя; подробности остаются в trace."""
+    e = err or ""
+    if "командный" in e:
+        return e
+    if "признака" in e and "нет в реестре" in e or "не существует" in e:
+        return "в нём использованы данные о компании, которых у нас нет"
+    if "story_key" in e:
+        return "не удалось описать, как узнавать одно и то же событие"
+    return "модель составила его с ошибкой"
+
+
+def applied_text(res: dict) -> str:
+    if res["applied"] == "template":
+        t = tpl.load_all().get(res["id"])
+        what = f"шаблон «{t.title if t else res['id']}»" + (f" (версия {res['version']})" if res["version"] > 1 else "")
+        return (f"Готово: {what} сохранён для вашей компании. "
+                "Он начнёт работать со следующей подготовки ленты — карточки по новым новостям будут учитывать его.")
+    return f"Готово: признак «{res.get('title') or res['name']}» сохранён для вашей компании."
+
+
 def _chat(company_id: str, p: Profile, message: str, card_id: str | None = None, history: list | None = None,
           *, article: ProcessedArticle | None = None) -> dict:
     trace = []
@@ -1028,16 +1128,15 @@ def _chat(company_id: str, p: Profile, message: str, card_id: str | None = None,
             trace.append({"step": "apply_draft", "draft_id": pending["draft_id"], "error": str(e)})
             return {"content": f"Не сохранено: {e}", "trace": trace}
         trace.append({"step": "apply_draft", "draft_id": pending["draft_id"], **res})
-        what = f"шаблон «{res['id']}» v{res['version']}" if res["applied"] == "template" else f"признак «{res['name']}» v{res['version']}"
-        return {"content": f"Готово: {what} сохранён для вашей компании. {res.get('note', '')}".strip(), "applied": res, "trace": trace}
+        return {"content": applied_text(res), "applied": res, "trace": trace}
     if cls == "preference":
         out, _ = pl.ask("chat_preference", message=message, templates=list(tpl.load_all().values()), history=history,
                         deadline=deadline)
-        q, done = apply_ops(p, out.get("ops", []) or [])
-        trace.append({"step": "preference_ops", "ops": out.get("ops"), "applied": done, "profile_version": q.version})
-        text = ("Готово: " + "; ".join(done) + f". Версия профиля {q.version}.") if done else \
-               f"Не получилось перевести просьбу в настройку: {out.get('reason', '')}"
-        return {"content": text, "profile": q.model_dump(), "trace": trace}
+        skipped = []
+        q, done = apply_ops(p, out.get("ops", []) or [], skipped)
+        trace.append({"step": "preference_ops", "ops": out.get("ops"), "applied": done, "skipped": skipped,
+                      "profile_version": q.version})
+        return {"content": result_text(done, skipped, out.get("reason")), "profile": q.model_dump(), "trace": trace}
     if cls == "change":
         rows = data.context(company_id)[2]
         editable = {f.name for f in features.load_all() if f.editable}
@@ -1046,16 +1145,16 @@ def _chat(company_id: str, p: Profile, message: str, card_id: str | None = None,
                         overrides=store.overrides(company_id), history=history, deadline=deadline)
         ops = out.get("ops", []) or []
         trace.append({"step": "change_ops", "ops": ops})
-        parts, extra = [], {}
+        parts, failed, extra = [], [], {}
         company_ops = [o for o in ops if o.get("op") in ("set_company_field", "add_company_note", "revert")]
         if company_ops:
-            done = apply_company_ops(company_id, company_ops, by=p.profile_id)
+            done = apply_company_ops(company_id, company_ops, by=p.profile_id, skipped=failed)
             parts += done
             trace.append({"step": "company_ops", "applied": done})
         for o in ops:
             if o.get("op") == "rebuild_card":
                 if not card_id:
-                    parts.append("чтобы перестроить карточку, откройте её и повторите просьбу")
+                    failed.append("чтобы перестроить карточку, откройте её и повторите просьбу")
                     continue
                 prev = store.card(card_id)
                 c = rebuild_card(card_id, o.get("instruction") or message, deadline=deadline)
@@ -1070,8 +1169,12 @@ def _chat(company_id: str, p: Profile, message: str, card_id: str | None = None,
                 d = make_draft(kind, o.get("request") or message, company_id, p.profile_id, deadline=deadline)
                 extra["draft"] = d
                 trace.append({"step": f"draft_{kind}", "draft_id": d["draft_id"], "status": d["status"], "error": d["error"]})
-                parts.append(f"черновик {('шаблона' if kind == 'template' else 'признака')} готов — проверьте и ответьте «применить»"
-                             if d["status"] == "pending" else f"черновик не прошёл проверку: {d['error']}")
+                what = "шаблона" if kind == "template" else "признака"
+                if d["status"] == "pending":
+                    parts.append(draft_text(d))
+                else:
+                    failed.append(f"черновик {what} не прошёл проверку ({draft_error_text(d['error'])}). "
+                                  "Попробуйте описать просьбу проще или другими словами")
         if company_ops and card_id and not any(o.get("op") == "rebuild_card" for o in ops):
             # уточнили данные компании при открытой карточке — карточка сразу пересобирается на новых данных
             prev = store.card(card_id)
@@ -1084,10 +1187,9 @@ def _chat(company_id: str, p: Profile, message: str, card_id: str | None = None,
                              if extra["changes"]["rebuilt"] else "данные компании обновлены; " + changes_text(extra["changes"]))
                 trace.append({"step": "rebuild_card", "card_id": card_id, "version": c.version, "reason": "company_ops"})
             except llm.LLMError as e:
-                parts.append(f"данные компании обновлены; карточку пересобрать не удалось ({llm.human_reason(e)}) — попросите позже")
-        reason = (out.get("reason") or "").strip()
-        text = (("Готово: " + "; ".join(parts) + ".") + (f" {reason}" if reason else "")) if parts             else f"Не получилось перевести просьбу в изменение: {reason}"
-        return {"content": text, **extra, "company": company_view(company_id)["features"] if company_ops else None, "trace": trace}
+                failed.append(f"карточку пересобрать не удалось ({llm.human_reason(e)}) — попросите позже")
+        return {"content": result_text(parts, failed, out.get("reason")), **extra,
+                "company": company_view(company_id)["features"] if company_ops else None, "trace": trace}
     return answer(company_id, message, card_id, trace, deadline=deadline, history=history, article=article)
 
 

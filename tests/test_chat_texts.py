@@ -1,0 +1,65 @@
+"""Ответы чата — по-русски, без внутренних id и имён операций; «Готово» — только про сделанное (прогон сайта 28.11)."""
+import re
+
+from alfa_ml import config, data, pipeline, service, store
+from alfa_ml.contracts import Profile
+
+INTERNAL = re.compile(r"\b(high|medium|low|weight|mute|unmute|focus|block_order|min_level|add_company_note|"
+                      r"set_company_field|key_rate|Версия профиля)\b")
+
+
+def test_failure_is_not_reported_as_done():
+    text = service.result_text([], ["черновик шаблона не прошёл проверку"], "модель ошиблась")
+    assert not text.startswith("Готово") and text.startswith("Не сделано")
+    assert service.result_text(["тема скрыта"], ["вторая тема не найдена"]).count("Не сделано") == 1
+    assert "настройки" in service.result_text([], [])          # пустой ответ — подсказка, что можно сделать
+
+
+def test_profile_ops_are_described_in_russian(monkeypatch):
+    monkeypatch.setattr(service.store, "save_profile", lambda p: p)
+    p = Profile(profile_id="p", role="CFO", title="x")
+    skipped = []
+    q, done = service.apply_ops(p, [{"op": "min_level", "value": "high"}, {"op": "weight", "template": "key_rate", "value": 3},
+                                    {"op": "mute", "template": "crypto"}, {"op": "unmute", "template": "key_rate"},
+                                    {"op": "weight", "template": "key_rate", "value": "много"}], skipped)
+    text = service.result_text(done, skipped)
+    assert "только карточки высокого уровня" in text and "Ключевая ставка" in text
+    assert "«crypto» среди ваших тем нет" in text and "не была скрыта" in text and "не понял" in text
+    assert not INTERNAL.search(text), text
+
+
+def test_draft_is_shown_before_confirmation():
+    d = {"preview": {"title": "Санкции на ПО", "description": "Ограничения на зарубежное ПО",
+                     "rules": [{"status": "high_risk", "level": "medium", "channel": "Зависимость от импорта",
+                                "because": "Компания использует зарубежное ПО"}]}}
+    text = service.draft_text(d)
+    assert "Санкции на ПО" in text and "Зависимость от импорта" in text and "средний уровень" in text
+    assert "применить" in text and "отмена" in text
+
+
+def test_validator_error_is_explained_without_internals():
+    e = "uses: признака «restriction_type» нет в реестре features/*.yaml"
+    assert "features" not in service.draft_error_text(e) and "restriction_type" not in service.draft_error_text(e)
+
+
+def test_locked_scalar_field_becomes_note_not_silently_dropped():
+    uid = data.demo_companies()[0]
+    skipped = []
+    done = service.apply_company_ops(uid, [{"op": "set_company_field", "field": "group_revenue", "value": "600 млн ₽"}],
+                                     by="test", skipped=skipped)
+    assert len(done) == 1 and "сохранено как уточнение" in done[0] and not skipped
+    assert any("600 млн" in str(o.get("value")) for o in store.overrides(uid) if o["name"] == "user_notes")
+
+
+def test_template_source_is_labelled_by_title():
+    from alfa_ml.contracts import Channel
+    ch = Channel(template_id="key_rate", channel="Кредит", status="high_risk", level="medium", because="b",
+                 source_ids=["template:key_rate:0"])
+    [s] = pipeline._template_sentence(ch)
+    assert s.doc.startswith("Шаблон «Ключевая ставка") and "key_rate" not in s.doc
+
+
+def test_old_value_is_formatted():
+    uid = data.demo_companies()[0]
+    done = service.apply_company_ops(uid, [{"op": "set_company_field", "field": "revenue", "value": 6e8}], by="test")
+    assert ".0," not in done[0] and "₽" in done[0]
