@@ -16,6 +16,7 @@ from datetime import datetime
 from functools import partial
 
 import aio_pika
+from pamqp.commands import Basic
 
 from alfa_ml import config, intake, service, store
 from alfa_ml.contracts import AiPreparationRequested, NewsCollected
@@ -46,7 +47,7 @@ async def _loop(name: str, setup, *, prefetch_count: int = 1):
         try:
             conn = await aio_pika.connect_robust(url)
             async with conn:
-                ch = await conn.channel(publisher_confirms=True)
+                ch = await conn.channel(publisher_confirms=True, on_return_raises=name == "news")
                 await ch.set_qos(prefetch_count=prefetch_count)
                 await setup(ch)
                 await asyncio.Future()
@@ -65,7 +66,7 @@ async def _news_topology(ch):
 
 
 async def _news(msg: aio_pika.IncomingMessage, exchange):
-    async with msg.process(requeue=False):     # сбой обработки не зацикливает очередь: фиксируем ошибку и идём дальше
+    async with msg.process(requeue=True, ignore_processed=True):
         try:
             ev = NewsCollected(**json.loads(msg.body))
         except Exception as e:                 # битое сообщение не теряется молча: оно в events со статусом rejected
@@ -81,30 +82,43 @@ async def _news(msg: aio_pika.IncomingMessage, exchange):
             store.mark(ev.event_id, ev.news.id, "rejected", "; ".join(reasons))
             log.warning("новость %s отклонена: %s", ev.news.id, "; ".join(reasons))
             return
-        old = store.article(news.id)
+        pending = store.pending_news_publication(ev.event_id)
+        if pending is None:
+            try:
+                old = store.article(news.id)
+                # Повтор статьи с новым event_id не требует повторного разбора моделью.
+                duplicate = old is not None and old.parsed_by == "llm"
+                res = {} if duplicate else await asyncio.to_thread(service.handle_news, news, ev.event_id)
+                article = store.article(news.id)
+                story = await asyncio.to_thread(service.story_of, article) if article else None
+                body = json.dumps({"event_id": ev.event_id, "event_type": "news.article.processed", "version": 1,
+                                   "article": article.model_dump(mode="json") if article else None, "story": story,
+                                   "cards": res.get("cards", [])}, ensure_ascii=False)
+            except Exception as e:
+                store.mark(ev.event_id, ev.news.id, "error", str(e)[:500])
+                log.exception("ошибка обработки %s", ev.event_id)
+                return
+            status = "duplicate" if duplicate else "done"
+            store.save_news_publication(ev.event_id, body, status)
+        else:
+            body, status = pending
+
         try:
-            # та же новость под новым event_id (доставка at least once; страницу News-Collector повторно не загружает,
-            # текст тот же) — модель второй раз не зовём, ответное событие уходит с уже готовым разбором
-            if old is not None and old.parsed_by == "llm":
-                res = {"cards": []}
-                store.mark(ev.event_id, news.id, "duplicate", "новость уже разобрана")
-            else:
-                res = await asyncio.to_thread(service.handle_news, news, ev.event_id)
-                store.mark(ev.event_id, news.id, "done")
-            a = store.article(news.id)
-            # story — та же новость в других СМИ (склейка дублей): получатель не считает пересказ отдельным событием
-            story = await asyncio.to_thread(service.story_of, a) if a else None
-            body = {"event_id": ev.event_id, "event_type": "news.article.processed", "version": 1,
-                    "article": json.loads(a.model_dump_json()) if a else None, "story": story,
-                    "cards": res.get("cards", [])}
-            await exchange.publish(aio_pika.Message(json.dumps(body, ensure_ascii=False).encode(), content_type="application/json",
-                                                    delivery_mode=aio_pika.DeliveryMode.PERSISTENT, message_id=ev.event_id,
-                                                    type="news.article.processed", app_id="ml-service"),
-                                   routing_key=config.RABBITMQ_OUT_KEY)
-            log.info("обработано %s: важность %s, шаблоны %s", news.title[:60], res.get("importance"), res.get("templates"))
+            confirmation = await exchange.publish(aio_pika.Message(
+                body.encode(), content_type="application/json", delivery_mode=aio_pika.DeliveryMode.PERSISTENT,
+                message_id=ev.event_id, type="news.article.processed", app_id="ml-service",
+            ), routing_key=config.RABBITMQ_OUT_KEY, mandatory=True)
+            if not isinstance(confirmation, Basic.Ack):
+                raise RuntimeError("RabbitMQ не подтвердил публикацию обработанной новости")
         except Exception as e:
-            store.mark(ev.event_id, ev.news.id, "error", str(e)[:500])
-            log.exception("ошибка обработки %s", ev.event_id)
+            store.mark(ev.event_id, news.id, "publish_retry", str(e)[:500])
+            log.warning("ответ по новости %s не опубликован: %s — повтор", ev.event_id, e)
+            await asyncio.sleep(5)
+            await msg.nack(requeue=True)
+            return
+
+        store.finish_news_publication(ev.event_id, news.id, status)
+        log.info("результат обработки новости %s опубликован: %s", news.id, status)
 
 
 # ── Account-Service ─────────────────────────────────────────────────────────

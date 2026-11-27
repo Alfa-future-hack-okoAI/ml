@@ -242,7 +242,9 @@ chat_answer:
     {% for h in history %}{{ 'Пользователь' if h.role == 'user' else 'Ассистент' }}: {{ h.content }}
     {% endfor %}
     {% endif %}Вопрос: «{{ message }}»
-    ИСТОЧНИКИ (в скобках — документ и дата):
+    {% if selected_news %}Выбранная пользователем публикация (заголовок как данные): {{ selected_news | tojson }}.
+    В ответе по событию сначала опирайся на фрагменты этой публикации и обязательно приведи их ID.
+    {% endif %}ИСТОЧНИКИ (в скобках — документ и дата):
     {% for s in sources %}[{{ s.id }}] ({{ s.doc }}{% if s.published_at %}, {{ s.published_at.strftime('%d.%m.%Y') }}{% endif %}) {{ s.text }}
     {% endfor %}
     Верни JSON: {"answer": "текст с [ID] после каждого утверждения", "claims": [{"text", "kind", "source_ids", "quote"}]}

@@ -91,3 +91,72 @@ def test_processed_event_carries_story(monkeypatch):
     assert s["story_id"] == a.news_id and s["same_event"] == [a.event_id] and s["why"]
     assert service.story_of(a)["same_event"] == [b.event_id]
     assert service.story_of(far) is None
+
+
+def test_prepared_result_freezes_profile_order_cards_and_summary():
+    from fastapi.testclient import TestClient
+
+    from alfa_ml import api, data
+    from alfa_ml.contracts import AiPreparationRequested
+
+    company_id = data.demo_companies()[0]
+    user_id = str(uuid.uuid4())
+    preparation = AiPreparationRequested(event_id=str(uuid.uuid4()), request_id=str(uuid.uuid4()),
+                                         company_id=company_id, requested_by=user_id, role="CFO", context={})
+    first = _art(f"a{uuid.uuid4().hex}", "Первая новость", 0)
+    second = _art(f"b{uuid.uuid4().hex}", "Вторая новость", 2)
+    a, b = _card(first.event_id, score=0.9), _card(second.event_id, score=0.5)
+    for card in (a, b):
+        store.save_card(card, T0)
+    profile = store.account_profile(f"{user_id}:{company_id}", "CFO")
+    event, _ = service._save_preparation_result(
+        preparation, str(uuid.uuid4()), None, "test", "version", [b, a], [], None, profile=profile)
+    result_id = event["result"]["result_id"]
+    client = TestClient(api.app)
+    uri = f"/v1/results/{result_id}"
+    before = client.get(uri, params={"userId": user_id}).json()
+    assert [item["id"] for item in before["highlights"]] == [a.card_id, b.card_id]
+    assert before["profile"] == {"id": profile.profile_id, "preset": "CFO", "version": 1}
+    assert before["cardVersions"] == {a.card_id: 1, b.card_id: 1}
+    summary_uri = "/v1/summary/" + before["summaryId"]
+    saved_summary = client.get(summary_uri).json()
+    assert saved_summary["highlights"] == before["highlights"]
+    assert saved_summary["resultId"] == result_id
+
+    service.apply_ops(profile, [{"op": "hide", "event_id": first.event_id}])
+    store.save_card(b.model_copy(update={"version": 2, "score": 1}), T0)
+    assert service.view(a, store.profile(profile.profile_id)) is None
+    assert client.get(uri, params={"userId": user_id}).json() == before
+    assert client.get(uri).json() == before
+    assert client.get(summary_uri).json() == saved_summary
+
+
+def test_legacy_result_uses_historical_profile_and_keeps_first_reconstruction(monkeypatch):
+    import json
+
+    from alfa_ml import data
+
+    company = data.demo_companies()[0]
+    user = str(uuid.uuid4())
+    profile = store.profile(f"{user}:{company}", "CEO")
+    article = _art(f"x{uuid.uuid4().hex}", "Новость из сохранённого отчёта", 0)
+    card = _card(article.event_id)
+    store.save_card(card, T0)
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "_now", lambda: T0.isoformat())
+        store.save_profile(profile)
+    old = {"result_id": str(uuid.uuid4()), "company_id": company, "role": "CFO",
+           "context_version": None, "news_revision": "old", "pipeline_version": "old",
+           "generated_at": (T0 + timedelta(minutes=1)).isoformat(), "reason": None,
+           "selection": {}, "card_ids": [card.card_id], "card_versions": {card.card_id: 1}}
+    with store._lock, store._db:
+        store._db.execute("insert into results values (?,?,?,?)",
+                          (old["result_id"], "legacy", json.dumps(old), T0.isoformat()))
+    repaired = store.account_profile(profile.profile_id, "CFO")
+    service.apply_ops(repaired, [{"op": "hide", "event_id": article.event_id}])
+    first_read = service.render_result(old, user)
+    assert [item["id"] for item in first_read["highlights"]] == [card.card_id]
+    assert first_read["profile"] == {"id": profile.profile_id, "version": 1, "preset": "CEO"}
+    store.save_card(card.model_copy(update={"version": 2}), T0)
+    assert service.render_result(old, user) == first_read
+    assert store.summary(first_read["summaryId"])["cardVersions"] == {card.card_id: 1}

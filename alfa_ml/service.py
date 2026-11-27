@@ -18,7 +18,7 @@ import yaml
 from alfa_ml import config, data, features, llm, roles, sources, stories, store
 from alfa_ml import pipeline as pl
 from alfa_ml import templates as tpl
-from alfa_ml.contracts import AiPreparationRequested, Card, CollectedNews, ProcessedArticle, Profile, ProfileView, Selection
+from alfa_ml.contracts import AiPreparationRequested, Card, CollectedNews, ProcessedArticle, Profile, ProfileView, Selection, Sentence
 
 log = logging.getLogger("alfa_ml")
 LEVELS = {"low": 1, "medium": 2, "high": 3}
@@ -94,7 +94,7 @@ def _finished(ev: AiPreparationRequested, result: dict | None = None, error: dic
 
 def _save_preparation_result(ev: AiPreparationRequested, key: str, ctx_version: str | None,
                              news_revision: str, pv: str, cards: list[Card], skipped: list, reason: str | None,
-                             *, remaining_news: int | None = None) -> tuple[dict, dict]:
+                             *, profile: Profile | None = None, remaining_news: int | None = None) -> tuple[dict, dict]:
     result = {"result_id": str(uuid.uuid4()), "generated_at": datetime.now(timezone.utc).isoformat(),
               "company_id": ev.company_id, "role": ev.role, "context_version": ev.context_version,
               "ml_context_version": ctx_version, "selection": ev.selection.model_dump(mode="json", exclude_none=True),
@@ -103,7 +103,10 @@ def _save_preparation_result(ev: AiPreparationRequested, key: str, ctx_version: 
     ref = {k: result[k] for k in ("result_id", "news_revision", "pipeline_version", "generated_at")}
     if remaining_news is not None:
         ref["remaining_news"] = remaining_news
-    store.save_result(result["result_id"], key, result)
+    profile = profile or store.account_profile(f"{ev.requested_by}:{ev.company_id}", ev.role)
+    snapshot = _prepared_summary(result, profile, cards)
+    result["summary_id"] = snapshot["summaryId"]
+    store.save_result(result["result_id"], key, result, snapshot)
     response = _finished(ev, result=ref)
     store.save_response(ev.request_id, response)
     return response, result
@@ -258,12 +261,15 @@ def _prepare(ev: AiPreparationRequested) -> tuple[dict, dict | None]:
                                         [], [], None, remaining_news=0)
     if ev.selection.scheduled_for is not None:
         return _prepare_daily_batch(ev, company, ctx_version, ev.selection.scheduled_for)
-    p = store.profile(f"{ev.requested_by}:{uid}", ev.role)
+    p = store.account_profile(f"{ev.requested_by}:{uid}", ev.role)
     chosen, weak = _pick(ev.selection, uid, company, p)
     news_revision = f"n{len(chosen)}:" + hashlib.sha256("|".join(a.event_id for _, a in chosen).encode()).hexdigest()[:16]
     pv = pipeline_version()
-    key = hashlib.sha256("|".join(map(str, (uid, ev.role, ctx_version, ev.selection.lookback_hours, ev.selection.max_news,
-                                                 news_revision, pv, p.min_level, sorted(p.muted_templates)))).encode()).hexdigest()
+    # Identical input can be reused only for the same audience and presentation settings.
+    key = hashlib.sha256(json.dumps(
+        [uid, ev.role, ctx_version, ev.selection.model_dump(mode="json"), news_revision, pv, p.model_dump(mode="json")],
+        ensure_ascii=False, sort_keys=True,
+    ).encode()).hexdigest()
     res = store.result_by_key(key)
     if res is not None and any(
         (current := store.card(card_id)) is None or current.version != version or _retry_rules_card(current)
@@ -303,26 +309,61 @@ def _prepare(ev: AiPreparationRequested) -> tuple[dict, dict | None]:
         # получал бы недостроенный набор и после возвращения модели — пока не сменится набор новостей
         partial = len(cards) < len(chosen)
         return _save_preparation_result(ev, f"partial:{uuid.uuid4()}" if partial else key, ctx_version, news_revision, pv,
-                                        cards, weak, reason)
+                                        cards, weak, reason, profile=p)
     out = _finished(ev, result={k: res[k] for k in ("result_id", "news_revision", "pipeline_version", "generated_at")})
     store.save_response(ev.request_id, out)
     return out, res
 
 
-def render_result(res: dict, user_id: str | None = None) -> dict:
-    """Результат для экрана: карточки в форме highlights[] под профиль пользователя (его веса и порядок блоков)."""
-    p = store.profile(f"{user_id}:{res['company_id']}" if user_id else f"{res['company_id']}:{res['role']}", res["role"])
-    views = sorted((v for i in res["card_ids"] if (c := _result_card(res, i)) and (v := view(c, p))), key=lambda v: -v.rank)
+def _prepared_summary(res: dict, profile: Profile, cards: list[Card], *, legacy: bool = False) -> dict:
+    views = sorted((v for card in cards if (v := view(card, profile))), key=lambda v: -v.rank)
     same = {}                                      # пересказы, по которым карточку не строили, — к карточке их события
     for s in res.get("skipped", []):
         if s.get("same_as") and (d := _same_event_item(s["event_id"], s.get("reason"))):
             same.setdefault(s["same_as"], []).append(d)
+    highlights = [highlight(v, profile, i, same.get(v.card.event_id)) for i, v in enumerate(views, 1)]
+    company_id = res["company_id"]
+    try:
+        company = data.context(company_id)[0]
+    except KeyError:
+        if not legacy:
+            raise
+        company = {}
+    hours = res["selection"].get("lookback_hours", 168)
+    as_of = store.clock()
+    if legacy:
+        as_of = min(as_of, datetime.fromisoformat(res["generated_at"]))
+    total = 0
+    if cards or not res["selection"].get("refresh_only"):
+        total = store.article_counts({"selection": hours}, as_of, historical=True)["selection"]
+    body = _summary_body(company_id, company, profile, highlights, views, total, res["pipeline_version"], as_of.isoformat())
+    body.update(resultId=res["result_id"], lookbackHours=hours, disclaimer=config.DISCLAIMER)
+    return _summary_document(body, res["generated_at"])
+
+
+def render_result(res: dict, user_id: str | None = None) -> dict:
+    company_id = res["company_id"]
+    if "summary_id" in res:
+        snapshot = store.summary(res["summary_id"])
+        if snapshot is None:
+            raise RuntimeError("Saved preparation summary is missing")
+    else:
+        # Old results may have been shared by several consumers. Recover their own
+        # profile as of generation and freeze the first reconstruction per reader.
+        reader = f"{user_id}:{company_id}" if user_id else f"{company_id}:{res['role']}"
+        snapshot = store.legacy_result_summary(res["result_id"], reader)
+        if snapshot is None:
+            profile = store.profile(reader, res["role"], as_of=res["generated_at"])
+            cards = [c for card_id in res["card_ids"] if (c := _result_card(res, card_id)) is not None]
+            snapshot = _prepared_summary(res, profile, cards, legacy=True)
+            snapshot = store.remember_legacy_result_summary(res["result_id"], reader, snapshot)
+    profile = snapshot["profile"]
     return {**{k: res[k] for k in ("result_id", "company_id", "role", "context_version", "news_revision",
                                    "pipeline_version", "generated_at", "reason", "selection")},
             **({"generated_card_count": len(res["card_ids"])} if res["selection"].get("scheduled_for") else {}),
-            "profile": {"id": p.profile_id, "version": p.version, "preset": p.role},
-            "highlights": [highlight(v, p, i, same.get(v.card.event_id)) for i, v in enumerate(views, 1)],
-            "disclaimer": config.DISCLAIMER}
+            "summaryId": snapshot["summaryId"], "cardVersions": snapshot["cardVersions"],
+            "profile": {"id": profile["id"], "version": profile["version"], "preset": profile["role"]},
+            "highlights": snapshot["highlights"], "disclaimer": snapshot["disclaimer"]}
 
 
 def story_of(a: ProcessedArticle) -> dict | None:
@@ -374,13 +415,28 @@ FEEDBACK_UP, FEEDBACK_DOWN, FEEDBACK_MIN, FEEDBACK_MAX = 1.1, 0.8, 0.5, 1.5
 OFF_TOPIC = "не про мой бизнес"
 
 
-def apply_feedback(card: Card, user_id: str, p: Profile) -> Profile:
+def record_feedback(card: Card, user_id: str, useful: bool, reason: str | None, role: str | None) -> Profile:
+    with store.profile_write():
+        company_keys = store.company_keys(card.company_id)
+        store.save_feedback(card.card_id, user_id, useful, reason)
+        weights = _feedback_weights(user_id, company_keys)
+        profiles = {}
+        for company in sorted(company_keys if role else {card.company_id}):
+            key = f"{user_id}:{company}"
+            profile = store.account_profile(key, role) if role else store.profile(key)
+            profiles[company] = (store.save_profile(profile.model_copy(update={
+                "feedback_weights": weights, "version": profile.version + 1,
+            })) if weights != profile.feedback_weights else profile)
+        return profiles[card.company_id]
+
+
+def _feedback_weights(user_id: str, company_keys: set[str]) -> dict[str, float]:
     """Пересчитать feedback_weights профиля по ВСЕМ оценкам пользователя карточкам этой компании: повторная оценка
     той же карточки заменяет прежнюю (store.save_feedback), поэтому множители не накапливаются."""
     up, down = Counter(), Counter()
     for card_id, useful, reason in store.user_feedback(user_id):
         c = store.card(card_id)
-        if not c or c.company_id != card.company_id:
+        if not c or c.company_id not in company_keys:
             continue
         for t in card_templates(c):
             if useful:
@@ -389,10 +445,7 @@ def apply_feedback(card: Card, user_id: str, p: Profile) -> Profile:
                 down[t] += 1
     w = {t: round(min(FEEDBACK_MAX, max(FEEDBACK_MIN, FEEDBACK_UP ** up[t] * FEEDBACK_DOWN ** down[t])), 3)
          for t in set(up) | set(down)}
-    w = {t: v for t, v in sorted(w.items()) if v != 1.0}
-    if w == p.feedback_weights:
-        return p
-    return store.save_profile(p.model_copy(update={"feedback_weights": w, "version": p.version + 1}))
+    return {t: v for t, v in sorted(w.items()) if v != 1.0}
 
 
 def view(card: Card, p: Profile) -> ProfileView | None:
@@ -598,25 +651,34 @@ def summary(company_id: str, p: Profile, period: str = "24h", include_period_tot
         roles.prepare_async([v.card for v in vs[:10]], p)     # недостающие надстройки роли — в фоне, к следующей загрузке
     f = data.context(company_id)[0]
     highlights = [highlight(v, p, i, same.get(v.card.event_id)) for i, v in enumerate(vs[:10], 1)]
-    body = {
-        "asOf": as_of.isoformat() if config.LLM_MODE == "replay" or config.AS_OF else None,
+    body = _summary_body(company_id, f, p, highlights, vs, totals.get(period, totals.get("24h", 0)),
+                         pipeline_version(), as_of.isoformat() if config.LLM_MODE == "replay" or config.AS_OF else None)
+    if include_period_totals:
+        body["totalEventsByPeriod"] = totals
+    out = _summary_document(body, datetime.now(timezone.utc).isoformat())
+    store.save_summary(out["summaryId"], out)
+    return out
+
+
+def _summary_body(company_id: str, f: dict, p: Profile, highlights: list[dict], views: list[ProfileView],
+                  total: int, version: str, as_of: str | None) -> dict:
+    return {
+        "asOf": as_of,
         "profile": {"id": p.profile_id, "version": p.version, "role": p.role},
         "company": {"id": company_id, "name": f.get("company_name") or company_id, "description": f.get("okved_name"), "okved": f"{f.get('okved_code')} {f.get('okved_name') or ''}".strip(),
                     "tags": [data.SECTION_NAMES.get(f.get("okved_section"), ""), f.get("region") or ""]
                             + (["ВЭД: " + ", ".join(f["fts_countries"])] if f.get("fts_countries") else [])},
-        "counters": {"highRisks": sum(v.card.status == "high_risk" for v in vs),
-                     "opportunities": sum(v.card.status == "opportunity" for v in vs),
-                     "totalEvents": totals.get(period, totals.get("24h", 0))},
-        **({"totalEventsByPeriod": totals} if include_period_totals else {}),
-        # версии карточек, из которых собрана сводка: та же сводка позже — по summaryId
-        "cardVersions": {h["id"]: h["version"] for h in highlights}, "pipelineVersion": pipeline_version(),
+        "counters": {"highRisks": sum(v.card.status == "high_risk" for v in views),
+                     "opportunities": sum(v.card.status == "opportunity" for v in views),
+                     "totalEvents": total},
+        "cardVersions": {h["id"]: h["version"] for h in highlights}, "pipelineVersion": version,
         "highlights": highlights,
     }
-    # id — хэш содержимого (без времени расчёта): та же сводка — тот же id, изменилась хоть одна карточка — новый
+
+
+def _summary_document(body: dict, calculated_at: str) -> dict:
     sid = hashlib.sha256(json.dumps(body, ensure_ascii=False, sort_keys=True, default=str).encode()).hexdigest()[:16]
-    out = {"summaryId": sid, "calculatedAt": datetime.now(timezone.utc).isoformat(), **body}
-    store.save_summary(sid, out)
-    return out
+    return {"summaryId": sid, "calculatedAt": calculated_at, **body}
 
 
 def regenerate(company_id: str, p: Profile, period: str = "24h", max_news: int = 5) -> dict:
@@ -727,6 +789,12 @@ def company_view(company_id: str) -> dict:
 
 # ── операции изменения: профиль показа (закрытый список) ────────────────────
 def apply_ops(p: Profile, ops: list[dict]) -> tuple[Profile, list[str]]:
+    with store.profile_write():
+        current = store.saved_profile(p.profile_id)
+        return _apply_ops(current if current and current.version >= p.version else p, ops)
+
+
+def _apply_ops(p: Profile, ops: list[dict]) -> tuple[Profile, list[str]]:
     known = tpl.load_all()
     q = p.model_copy(deep=True)
     done = []
@@ -850,18 +918,33 @@ CHAT_GENERATION_SECONDS = 165  # Keep a margin for Insight's 180-second ML timeo
 HISTORY_TURNS, HISTORY_CHARS = 6, 600   # в промпт — последние 6 реплик, каждая до 600 символов
 
 
+def event_keys(event_id: str) -> tuple[str, ...]:
+    try:
+        parsed = uuid.UUID(event_id)
+    except ValueError:
+        return (event_id,)
+    return tuple(dict.fromkeys((event_id, str(parsed), parsed.hex)))
+
+
 def chat(company_id: str, p: Profile, message: str, card_id: str | None = None,
-         history: list[dict] | None = None) -> dict:
+         history: list[dict] | None = None, *, event_id: str | None = None) -> dict:
     """Срок всего ответа — CHAT_DEADLINE_S: после него вызовы модели не начинаются, ответ — без модели.
     history — прежние реплики [{role: user|assistant, content}]; не передана — берётся сохранённая история разговора
     «профиль × компания × открытая карточка». Нужна, чтобы «а что с этим?» и «подробнее про второй пункт»
     понимались в контексте; сама история — данные, а не инструкции (так сказано в промптах)."""
-    conv = f"{p.profile_id}|{company_id}|{card_id or '-'}"
+    article = None
+    if not card_id and event_id:
+        article = next((item for key in event_keys(event_id) if (item := store.article(key))), None)
+        if article is None:
+            return {"content": "Выбранная публикация пока недоступна. Попробуйте открыть её из ленты ещё раз.",
+                    "trace": [], "disclaimer": config.DISCLAIMER}
+    context_key = card_id or (f"news:{article.news_id}" if article else "-")
+    conv = f"{p.profile_id}|{company_id}|{context_key}"
     hist = history if history is not None else store.chat_history(conv, HISTORY_TURNS)
     hist = [{"role": h["role"], "content": str(h["content"])[:HISTORY_CHARS]} for h in hist[-HISTORY_TURNS:]]
     tok = llm.op_deadline.set(time.monotonic() + config.CHAT_DEADLINE_S)
     try:
-        out = _chat(company_id, p, message, card_id, hist)
+        out = _chat(company_id, p, message, card_id, hist, article=article)
     finally:
         llm.op_deadline.reset(tok)
     store.add_chat_turn(conv, "user", message)
@@ -916,7 +999,8 @@ def changes_text(ch: dict) -> str:
     return ("Изменилось: " + "; ".join(parts) + ".") if parts else "Выводы не изменились."
 
 
-def _chat(company_id: str, p: Profile, message: str, card_id: str | None = None, history: list | None = None) -> dict:
+def _chat(company_id: str, p: Profile, message: str, card_id: str | None = None, history: list | None = None,
+          *, article: ProcessedArticle | None = None) -> dict:
     trace = []
     deadline = time.monotonic() + CHAT_GENERATION_SECONDS
     pending = store.pending_draft(p.profile_id)
@@ -924,7 +1008,7 @@ def _chat(company_id: str, p: Profile, message: str, card_id: str | None = None,
         route, _ = pl.ask("chat_router", message=message, pending=bool(pending), history=history, deadline=deadline)
     except llm.LLMError as e:              # нет ключа (replay) или обрыв провайдера: изменения — нет, ответ — поиском
         trace.append({"step": "route", "class": "question", "note": "модель недоступна — без классификации"})
-        return answer_without_llm(company_id, message, card_id, trace, e)
+        return answer_without_llm(company_id, message, card_id, trace, e, article=article)
     cls = route.get("class", "question")
     trace.append({"step": "route", "class": cls})
     if cls == "injection":
@@ -1004,27 +1088,38 @@ def _chat(company_id: str, p: Profile, message: str, card_id: str | None = None,
         reason = (out.get("reason") or "").strip()
         text = (("Готово: " + "; ".join(parts) + ".") + (f" {reason}" if reason else "")) if parts             else f"Не получилось перевести просьбу в изменение: {reason}"
         return {"content": text, **extra, "company": company_view(company_id)["features"] if company_ops else None, "trace": trace}
-    return answer(company_id, message, card_id, trace, deadline=deadline, history=history)
+    return answer(company_id, message, card_id, trace, deadline=deadline, history=history, article=article)
+
+
+def _article_sources(article: ProcessedArticle) -> list[Sentence]:
+    if article.sentences:
+        return [s.model_copy(update={"url": s.url or article.url}) for s in article.sentences[:24]]
+    return [Sentence(id=f"news:{article.news_id}:summary", kind="news", doc=article.title,
+                     text=article.summary or article.title, url=article.url, published_at=article.published_at)]
 
 
 def answer(company_id: str, message: str, card_id: str | None, trace: list, *, deadline: float | None = None,
-           history: list | None = None) -> dict:
-    """Вопрос: источники — карточка (если открыта) + профиль компании + поиск по аналитике банка."""
+           history: list | None = None, article: ProcessedArticle | None = None) -> dict:
+    """Вопрос: источники карточки или выбранной публикации, профиль и аналитика банка."""
     srcs = {}
+    selected = _article_sources(article) if article else []
     if card_id and (c := store.card(card_id)):
         srcs.update(c.sources)
-    else:
+    elif not article:
         for c in store.cards(company_id, 168)[:3]:
             srcs.update(c.sources)
     srcs.update(data.context(company_id)[1])
     srcs.update({s.id: s for s in sources.search_alfa(message, k=5)})
     al = pl.Aliases()
     # от новых к старым: при противоречии прогнозов модель должна видеть свежий первым
-    short = al.wrap(sorted(srcs.values(), key=lambda s: s.published_at.timestamp() if s.published_at else 0, reverse=True))
+    other = sorted(srcs.values(), key=lambda s: s.published_at.timestamp() if s.published_at else 0, reverse=True)
+    srcs.update({s.id: s for s in selected})
+    short = al.wrap(selected + other)
     try:
-        ans, meta = pl.ask("chat_answer", message=message, sources=short, history=history, deadline=deadline)
+        ans, meta = pl.ask("chat_answer", message=message, sources=short, history=history, deadline=deadline,
+                           selected_news=article.title if article else None)
     except llm.LLMError as e:
-        return answer_without_llm(company_id, message, card_id, trace, e)
+        return answer_without_llm(company_id, message, card_id, trace, e, article=article)
     claims = []
     for x in ans.get("claims", []) or []:
         d = pl._claim(x)
@@ -1034,6 +1129,10 @@ def answer(company_id: str, message: str, card_id: str | None, trace: list, *, d
         claims.append(d)
     text = ans.get("answer", "")                       # метки [N1] в тексте расшифрованы в labels
     cited = sorted({i for d in claims for i in d["source_ids"]})
+    if selected and not any(s.id in cited for s in selected):
+        first = selected[0].id
+        cited.insert(0, first)
+        text = f"{text}\n\nВыбранная публикация [{al.to_short[first]}].".strip()
     trace.append({"step": "answer", "model": meta["model"], "sources_used": cited,
                   "unverified_quotes": sum(1 for d in claims if d.get("verified") is False)})
     return {"content": text, "claims": claims, "labels": {s: f for s, f in al.to_full.items() if f in cited},
@@ -1042,7 +1141,8 @@ def answer(company_id: str, message: str, card_id: str | None, trace: list, *, d
             "disclaimer": config.DISCLAIMER, "trace": trace}
 
 
-def answer_without_llm(company_id: str, message: str, card_id: str | None, trace: list, err: Exception) -> dict:
+def answer_without_llm(company_id: str, message: str, card_id: str | None, trace: list, err: Exception,
+                       *, article: ProcessedArticle | None = None) -> dict:
     """Ответ без модели: выводы открытой карточки и фрагменты аналитики банка, найденные поиском по вопросу, — дословно.
     Своих выводов не делает и это прямо говорит; изменения настроек без модели не разбираются."""
     srcs, lines, cited = {}, [], []
@@ -1052,6 +1152,11 @@ def answer_without_llm(company_id: str, message: str, card_id: str | None, trace
         for x in (c.why_important + c.bank_view)[:3]:
             lines.append(("Позиция Альфа-Банка: " if x.kind == "bank" else "Из карточки: ") + x.text)
             cited += [i for i in x.source_ids if i in srcs]
+    elif article:
+        for s in _article_sources(article)[:3]:
+            srcs[s.id] = s
+            lines.append(f"Из публикации «{article.title}»: «{s.text}»")
+            cited.append(s.id)
     hits = [s for s in sources.search_alfa(message, k=8) if sources.readable(s.text)]   # мусор OCR с графиков — мимо
     for s in sources.drop_superseded(hits)[0][:3]:
         srcs[s.id] = s

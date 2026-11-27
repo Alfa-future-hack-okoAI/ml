@@ -72,9 +72,11 @@ def _cid(company_id: str) -> str:
     return (raw or {}).get("external_id") or company_id
 
 
-def _profile(profile_id: str | None, role: str, company_id: str, user_id: str | None = None):
-    """Профиль показа: у пользователя Account — «<userId>:<companyId>», как в событии подготовки."""
-    return store.profile(profile_id or (f"{user_id}:{company_id}" if user_id else f"{company_id}:{role}"), role)
+def _profile(profile_id: str | None, role: str | None, company_id: str, user_id: str | None = None):
+    """Профиль показа: у пользователя Account — «<userId>:<companyId>»."""
+    preset = role or "CEO"
+    key = profile_id or (f"{user_id}:{company_id}" if user_id else f"{company_id}:{preset}")
+    return store.account_profile(key, role) if user_id and role else store.profile(key, preset)
 
 
 FEEDBACK_REASONS = ("не про мой бизнес", "уже знал", "неточный вывод", "непонятно", "нет действия")
@@ -85,17 +87,15 @@ class FeedbackIn(BaseModel):
     userId: str
     useful: bool
     reason: str | None = None     # для «не полезно»: одна из FEEDBACK_REASONS или свой текст
-    role: str = "CEO"             # роль, под которой пользователь смотрит ленту: профиль — «<userId>:<companyId>»
+    role: str | None = None      # Account role, when supplied by BI
 
 
 @app.post("/v1/feedback", summary="Оценка карточки пользователем: полезно / не полезно и причина (идёт в /v1/quality)",
           description="Причины для кнопок: " + "; ".join(FEEDBACK_REASONS) + ". Повторная оценка того же пользователя заменяет прежнюю.")
 def feedback(f: FeedbackIn):
-    if not store.card(f.cardId):
+    if (card := store.card(f.cardId)) is None:
         raise HTTPException(404, f"карточки {f.cardId} нет")
-    store.save_feedback(f.cardId, f.userId, f.useful, (f.reason or "")[:200] or None)
-    c = store.card(f.cardId)
-    p = service.apply_feedback(c, f.userId, _profile(None, f.role, c.company_id, f.userId))
+    p = service.record_feedback(card, f.userId, f.useful, (f.reason or "")[:200] or None, f.role)
     # веса тем по оценкам — только в профиле этого пользователя (service.apply_feedback)
     return {"ok": True, "profile": {"id": p.profile_id, "version": p.version, "feedbackWeights": p.feedback_weights}}
 
@@ -142,7 +142,7 @@ def get_news(news_id: str):
                      "scope=all — все разобранные новости за период. period: 24h, 3d, 7d, 30d. "
                      "status=not_analyzed — новость подходит компании, но карточку ещё не строили; cardId=null. "
                      "Полная карточка — GET /v1/cards/{cardId}.")
-def feed(company_id: str, role: str = "CEO", user_id: str | None = None, profile_id: str | None = None, period: str = "24h",
+def feed(company_id: str, role: str | None = None, user_id: str | None = None, profile_id: str | None = None, period: str = "24h",
          scope: str = "company", status: str = "all", sort_by: str = "rank", collapse: bool = True,
          include_story: bool = False):
     # без _cid: на UUID (BI) — только карточки этого UUID, на U_* (product) — и его UUID (store.cards)
@@ -151,7 +151,7 @@ def feed(company_id: str, role: str = "CEO", user_id: str | None = None, profile
 
 
 @app.get("/v1/summary", summary="Сводка: счётчики и карточки «самое важное» (форма GET /api/news/summary)")
-def summary(company_id: str, role: str = "CEO", user_id: str | None = None, profile_id: str | None = None,
+def summary(company_id: str, role: str | None = None, user_id: str | None = None, profile_id: str | None = None,
             period: str = "24h", include_period_totals: bool = False, prepare_role_views: bool = True):
     return service.summary(company_id, _profile(profile_id, role, company_id, user_id), period,
                            include_period_totals, prepare_role_views=prepare_role_views)
@@ -206,8 +206,9 @@ def prepare(ev: AiPreparationRequested):
 
 
 @app.get("/v1/results/{result_id}", summary="Результат подготовки по result_id из completed: карточки под профиль пользователя",
-         description="userId — requested_by из запроса подготовки: карточки ранжируются под его профиль показа. "
-                     "Доступ пользователя к компании ML не проверяет — это делает шлюз/Account (JWT).")
+         description="Зафиксированные порядок, версии и профиль подготовки. По summaryId доступен снимок сводки. "
+                     "userId используется для старых результатов, у которых профиль показа отдельно не сохранялся. "
+                     "Доступ пользователя к компании проверяется на стороне BI и Account.")
 def result(result_id: str, userId: str | None = None):
     res = store.result(result_id) or _404()
     return service.render_result(res, userId)
@@ -246,13 +247,7 @@ def _context_card(m: ChatIn, cid: str) -> str | None:
         return m.contextCardId if store.card(m.contextCardId) else None
     if not m.contextFeedItemId:
         return None
-    news = [m.contextFeedItemId]
-    try:
-        u = uuid.UUID(m.contextFeedItemId)
-        news += [str(u), u.hex]
-    except ValueError:
-        pass
-    return next((c for n in dict.fromkeys(news) for co in dict.fromkeys((m.companyId, cid))
+    return next((c for n in service.event_keys(m.contextFeedItemId) for co in dict.fromkeys((m.companyId, cid))
                  if store.card(c := f"card_{n}_{co}")), None)
 
 
@@ -260,16 +255,19 @@ def _context_card(m: ChatIn, cid: str) -> str | None:
 def chat(m: ChatIn):
     cid = m.companyId
     card_id = _context_card(m, cid)
-    m = m.model_copy(update={"companyId": cid})
+    event_id = m.contextFeedItemId
     hist = [h.model_dump() for h in m.history] if m.history is not None else None
-    key = (m.profileId, m.role, m.companyId, m.userId, m.message, card_id, json.dumps(hist, ensure_ascii=False))
+    key = (m.profileId, m.role, cid, m.userId, m.message, card_id, event_id, json.dumps(hist, ensure_ascii=False))
     now = time.monotonic()
     with _chat_lock:
         for k in [k for k, (f, t) in _chat_runs.items() if f.done() and now - t > CHAT_KEEP]:
             del _chat_runs[k]
         if key not in _chat_runs or (_chat_runs[key][0].done() and _chat_runs[key][0].exception()):
-            p = _profile(m.profileId, m.role, m.companyId, m.userId)
-            _chat_runs[key] = (_chat_pool.submit(lambda: service.chat_front(service.chat(m.companyId, p, m.message, card_id, hist))), now)
+            role = m.role if "role" in m.model_fields_set else None
+            p = _profile(m.profileId, role, cid, m.userId)
+            _chat_runs[key] = (_chat_pool.submit(
+                lambda: service.chat_front(service.chat(cid, p, m.message, card_id, hist, event_id=event_id)),
+            ), now)
         fut = _chat_runs[key][0]
     try:
         return fut.result(timeout=config.CHAT_DEADLINE_S + 15)
@@ -279,20 +277,20 @@ def chat(m: ChatIn):
 
 # ── пути и параметры в форме front-api.md и репозитория frontend (camelCase) ──
 @app.get("/api/news/feed", summary="= GET /v1/feed в форме front-api.md: companyId, period, status, sortBy")
-def front_feed(companyId: str, period: str = "24h", status: str = "all", sortBy: str = "rank", role: str = "CEO",
+def front_feed(companyId: str, period: str = "24h", status: str = "all", sortBy: str = "rank", role: str | None = None,
                userId: str | None = None, scope: str = "company", collapse: bool = True):
     return feed(companyId, role, userId, None, period, scope, status, sortBy, collapse)
 
 
 @app.get("/api/news/summary", summary="= GET /v1/summary в форме front-api.md")
-def front_summary(companyId: str, period: str = "24h", role: str = "CEO", userId: str | None = None):
+def front_summary(companyId: str, period: str = "24h", role: str | None = None, userId: str | None = None):
     return summary(companyId, role, userId, None, period)
 
 
 class RegenerateIn(BaseModel):
     companyId: str
     period: str = "24h"
-    role: str = "CEO"
+    role: str | None = None
     userId: str | None = None
 
 
@@ -312,7 +310,7 @@ class FeedActionIn(BaseModel):
     userId: str
     eventId: str                              # id новости из ленты
     action: Literal["hide", "unhide", "pin", "unpin"]
-    role: str = "CEO"
+    role: str | None = None
 
 
 @app.post("/api/news/feed/actions", summary="Меню новости в ленте: скрыть / вернуть / отметить как важное / снять отметку",
