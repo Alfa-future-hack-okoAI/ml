@@ -197,6 +197,20 @@ def save(ft: Feature) -> Feature:
     return ft
 
 
+def delete(name: str) -> Feature:
+    """Удалить признак пользователя; копия — в state/user_features_history (…@vN.deleted.yaml)."""
+    items = (yaml.safe_load(USER_FILE.read_text(encoding="utf-8")) if USER_FILE.exists() else None) or []
+    old = next((x for x in load_all() if x.name == name), None)
+    if not old or old.author == "team" or not any(x.get("name") == name for x in items):
+        raise ValueError(f"признака «{name}» нет среди признаков пользователей")
+    hist = config.STATE_DIR / "user_features_history"
+    hist.mkdir(exist_ok=True)
+    (hist / f"{name}@v{old.version}.deleted.yaml").write_text(yaml.safe_dump([_dump(old)], allow_unicode=True), encoding="utf-8")
+    config.write_atomic(USER_FILE, yaml.safe_dump([x for x in items if x.get("name") != name], allow_unicode=True, sort_keys=False))
+    load_all.cache_clear()
+    return old
+
+
 def _dump(ft: Feature) -> dict:
     d = ft.model_dump(exclude_defaults=False)
     d["from"] = d.pop("from_")

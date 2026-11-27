@@ -90,6 +90,19 @@ def owned_by_other(old: "Template | None", scope: list[str] | None) -> bool:
     return bool(old and old.author != "team" and old.scope and scope is not None and not set(old.scope) & set(scope))
 
 
+def delete(tid: str) -> Template:
+    """Удалить шаблон пользователя: файл уходит в _history (…@vN.deleted.yaml), его можно вернуть руками."""
+    t = load_all().get(tid)
+    src = config.USER_TEMPLATES_DIR / f"{tid}.yaml"
+    if not t or t.author == "team" or not src.exists():
+        raise ValueError(f"шаблона «{tid}» нет среди шаблонов пользователей")
+    hist = config.USER_TEMPLATES_DIR / "_history"
+    hist.mkdir(exist_ok=True)
+    src.replace(hist / f"{tid}@v{t.version}.deleted.yaml")
+    load_all.cache_clear()
+    return t
+
+
 def team_templates() -> list[Template]:
     """Шаблоны команды — только они идут в общий разбор каждой новости (pipeline.process_article)."""
     return [t for t in load_all().values() if t.author == "team"]

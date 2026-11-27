@@ -933,16 +933,43 @@ def rebuild_card(card_id: str, instruction: str | None, *, deadline: float | Non
 
 
 # ── операции изменения: новый шаблон или признак — черновик → проверка → подтверждение ──
+def own_templates(company_id: str) -> dict:
+    return {i: t for i, t in tpl.visible(store.company_keys(company_id)).items() if t.author != "team"}
+
+
+def own_features(company_id: str) -> list:
+    return [f for f in features.visible(store.company_keys(company_id)) if f.author != "team"]
+
+
+def _supersede(profile_id: str):
+    """Новый черновик заменяет прежний: подтверждается всегда последний показанный."""
+    while old_pending := store.pending_draft(profile_id):
+        store.save_draft(old_pending["draft_id"], old_pending["kind"], "superseded", store.draft_body(old_pending))
+
+
+def make_delete_draft(kind: str, target: str, title: str, company_id: str, profile_id: str, conv: str | None = None) -> dict:
+    """Удаление своего шаблона или признака — тоже через подтверждение: ошибка роутера не должна стирать работу."""
+    did = pl.new_id()
+    d = {"profile_id": profile_id, "company_id": company_id, "request": f"удалить {target}", "yaml": "", "error": None,
+         "explanation": "", "conv": conv, "target": target, "title": title}
+    _supersede(profile_id)
+    store.save_draft(did, f"delete_{kind}", "pending", d)
+    return {**d, "draft_id": did, "kind": f"delete_{kind}", "status": "pending"}
+
+
 def make_draft(kind: str, request: str, company_id: str, profile_id: str, *, deadline: float | None = None,
-               conv: str | None = None) -> dict:
-    """LLM пишет YAML по просьбе, код проверяет; при ошибке — одна попытка исправить. Применяется только после подтверждения."""
+               conv: str | None = None, base_id: str | None = None) -> dict:
+    """LLM пишет YAML по просьбе, код проверяет; при ошибке — одна попытка исправить. Применяется только после подтверждения.
+    base_id — правка своего шаблона: модель получает его текущий YAML и меняет только то, о чём просьба."""
     example = (config.TEMPLATES_DIR / "key_rate.yaml").read_text(encoding="utf-8")
+    current = (yaml.safe_dump(tpl.load_all()[base_id].model_dump(), allow_unicode=True, sort_keys=False)
+               if base_id else None)
     keys = store.company_keys(company_id)
     feats = features.visible(keys)            # в промпт — без признаков других компаний
     error, text = None, ""
     for _ in (1, 2):
         if kind == "template":
-            out, _m = pl.ask("draft_template", request=request, example=example, features=feats,
+            out, _m = pl.ask("draft_template", request=request, example=example, features=feats, current=current,
                              error=error, previous=text, deadline=deadline)
         else:
             out, _m = pl.ask("draft_feature", request=request, features=feats, raw_fields=sorted(data.RAW_FIELDS),
@@ -956,7 +983,13 @@ def make_draft(kind: str, request: str, company_id: str, profile_id: str, *, dea
             error = str(e)
             continue
         # командное пользователь не перезаписывает: это видно ещё на черновике, а не при сохранении
-        obj, text = _free_name(kind, obj, text, company_id)
+        if base_id and obj.id != base_id:          # правка остаётся тем же шаблоном, даже если модель сменила id
+            d0 = yaml.safe_load(text)
+            d0["id"] = base_id
+            text = yaml.safe_dump(d0, allow_unicode=True, sort_keys=False)
+            obj = tpl.validate(text)
+        if not base_id:
+            obj, text = _free_name(kind, obj, text, company_id)
         old = tpl.load_all().get(obj.id) if kind == "template" else next((f for f in feats if f.name == obj.name), None)
         if old and old.author == "team":
             error = (f"«{obj.id if kind == 'template' else obj.name}» — командный {'шаблон' if kind == 'template' else 'признак'}, "
@@ -964,9 +997,8 @@ def make_draft(kind: str, request: str, company_id: str, profile_id: str, *, dea
         break
     did = pl.new_id()
     d = {"profile_id": profile_id, "company_id": company_id, "request": request, "yaml": text, "error": error,
-         "explanation": out.get("explanation", ""), "conv": conv}
-    while old_pending := store.pending_draft(profile_id):   # новый черновик заменяет прежний: подтверждается последний
-        store.save_draft(old_pending["draft_id"], old_pending["kind"], "superseded", store.draft_body(old_pending))
+         "explanation": out.get("explanation", ""), "conv": conv, "edit_of": base_id}
+    _supersede(profile_id)
     store.save_draft(did, kind, "invalid" if error else "pending", d)
     if not error and kind == "template":
         d["preview"] = obj.model_dump()
@@ -997,6 +1029,24 @@ def apply_draft(draft_id: str) -> dict:
     d = store.draft(draft_id)
     if not d or d["status"] != "pending":
         raise ValueError("черновик не найден или уже применён")
+    if d["kind"] == "delete_template":
+        t = tpl.delete(d["target"])
+        res = {"applied": "delete_template", "id": t.id, "title": t.title}
+        store.save_draft(draft_id, d["kind"], "applied", store.draft_body(d))
+        return res
+    if d["kind"] == "delete_feature":
+        name = d["target"]
+        word = re.compile(rf"\b{re.escape(name)}\b")
+        users = [t.title for t in tpl.load_all().values()
+                 if word.search(yaml.safe_dump(t.model_dump(), allow_unicode=True))] + \
+                [f.title for f in features.load_all() if f.name != name and word.search(f.expr)]
+        if users:
+            raise ValueError(f"признак используется в {', '.join('«' + u + '»' for u in users)} — сначала удалите или "
+                             "измените их")
+        ft = features.delete(name)
+        res = {"applied": "delete_feature", "name": ft.name, "title": ft.title}
+        store.save_draft(draft_id, d["kind"], "applied", store.draft_body(d))
+        return res
     author, scope = f"user:{d['profile_id']}", [d["company_id"]]
     if d["kind"] == "template":
         t = tpl.save(d["yaml"], author=author, scope=scope)
@@ -1123,10 +1173,15 @@ def result_text(done: list[str], failed: list[str], reason: str | None = None) -
 
 def draft_text(d: dict) -> str:
     """Черновик целиком словами: пользователь видит, что подтверждает (фронту не нужно отдельно его рисовать)."""
+    if d.get("kind", "").startswith("delete_"):
+        what = "шаблон" if d["kind"] == "delete_template" else "признак"
+        return (f"удалить {what} «{d.get('title') or d.get('target')}»? Новые карточки перестанут его учитывать, "
+                "готовые останутся как есть. Ответьте «применить», чтобы удалить, или «отмена»")
     pv = _preview(d)
     if not pv:
         return "черновик готов — ответьте «применить», чтобы сохранить, или «отмена»"
-    lines = [f"черновик шаблона «{pv['title']}» готов. Когда срабатывает: {pv['description'].strip()}"]
+    head = "изменённый шаблон" if d.get("edit_of") else "черновик шаблона"
+    lines = [f"{head} «{pv['title']}» готов. Когда срабатывает: {pv['description'].strip()}"]
     lv = {"low": "низкий", "medium": "средний", "high": "высокий"}
     for r in pv.get("rules", []):
         lines.append(f"— {STATUS_LABELS.get(r['status'], r['status']).lower()} ({lv.get(r['level'], r['level'])} уровень), "
@@ -1148,6 +1203,9 @@ def draft_error_text(err: str | None) -> str:
 
 
 def applied_text(res: dict) -> str:
+    if res["applied"].startswith("delete_"):
+        what = "шаблон" if res["applied"] == "delete_template" else "признак"
+        return f"Готово: {what} «{res['title']}» удалён. Новые карточки его не учитывают, готовые остались как есть."
     if res["applied"] == "template":
         t = tpl.load_all().get(res["id"])
         what = f"шаблон «{t.title if t else res['id']}»" + (f" (версия {res['version']})" if res["version"] > 1 else "")
@@ -1188,6 +1246,8 @@ def _preview(d: dict) -> dict:
 
 
 def _draft_name(d: dict) -> str:
+    if d.get("kind", "").startswith("delete_"):
+        return f"удаление {'шаблона' if d['kind'] == 'delete_template' else 'признака'} «{d.get('title') or d.get('target')}»"
     pv = _preview(d)
     what = "шаблона" if d.get("kind") == "template" else "признака"
     return f"черновик {what}" + (f" «{pv['title']}»" if isinstance(pv, dict) and pv.get("title") else "")
@@ -1211,9 +1271,10 @@ def settings_text(company_id: str, p: Profile) -> str:
     temps = tpl.visible(store.company_keys(company_id))
     name = lambda t: f"«{temps[t].title}»" if t in temps else f"«{t}»"
     lines = [f"Фильтр по уровню: {MIN_LEVEL_TEXT[q.min_level]}."]
-    if q.muted_templates:
-        lines.append("Скрытые темы: " + ", ".join(name(t) for t in q.muted_templates) + ".")
-    ws = {t: v for t, v in q.channel_weights.items() if v != 1}
+    muted = [t for t in q.muted_templates if t in temps]      # удалённый или чужой шаблон не показываем
+    if muted:
+        lines.append("Скрытые темы: " + ", ".join(name(t) for t in muted) + ".")
+    ws = {t: v for t, v in q.channel_weights.items() if v != 1 and t in temps}
     if ws:
         lines.append("Темы выше или ниже в ленте: " + "; ".join(
             f"{name(t)} — {'выше' if v > 1 else 'ниже'} (вес {v:g})" for t, v in ws.items()) + ".")
@@ -1269,7 +1330,7 @@ def _chat(company_id: str, p: Profile, message: str, card_id: str | None = None,
             return {"content": "Сейчас нет черновика, который ждёт подтверждения, — отменять нечего.", "trace": trace}
         store.save_draft(pending["draft_id"], pending["kind"], "rejected", store.draft_body(pending))
         trace.append({"step": "reject_draft", "draft_id": pending["draft_id"]})
-        return {"content": f"Отменено: {_draft_name(pending)} не сохранён.", "trace": trace}
+        return {"content": f"Отменено: {_draft_name(pending)}. Ничего не изменилось.", "trace": trace}
     if cls == "settings":
         return {"content": settings_text(company_id, p), "trace": trace}
     if cls == "help":
@@ -1280,7 +1341,7 @@ def _chat(company_id: str, p: Profile, message: str, card_id: str | None = None,
         # согласие могло относиться к другому вопросу: показываем черновик заново, применяем со следующего «применить»
         store.save_draft(pending["draft_id"], pending["kind"], "pending", store.draft_body(pending) | {"conv": conv})
         trace.append({"step": "stale_draft", "draft_id": pending["draft_id"]})
-        return {"content": f"Уточню, чтобы не сохранить лишнего: ждёт подтверждения {_draft_name(pending)}.\n"
+        return {"content": "Уточню, чтобы не сохранить лишнего: подтверждения всё ещё ждёт "
                            + draft_text(pending), "trace": trace}
     if cls == "confirm":
         try:
@@ -1305,7 +1366,8 @@ def _chat(company_id: str, p: Profile, message: str, card_id: str | None = None,
         editable = {f.name for f in features.load_all() if f.editable}
         out, _ = pl.ask("chat_change", message=message, features=[r for r in rows if r.name in editable],
                         locked=[r for r in rows if r.name not in editable], has_card=bool(card_id),
-                        overrides=store.overrides(company_id), history=history, deadline=deadline)
+                        overrides=store.overrides(company_id), history=history, deadline=deadline,
+                        own_templates=list(own_templates(company_id).values()), own_features=own_features(company_id))
         ops = out.get("ops", []) or []
         trace.append({"step": "change_ops", "ops": ops})
         parts, failed, extra = [], [], {}
@@ -1327,9 +1389,28 @@ def _chat(company_id: str, p: Profile, message: str, card_id: str | None = None,
                 extra["card"] = highlight(view(c, p) or ProfileView(profile_id=p.profile_id, profile_version=p.version,
                                                                      rank=0, card=c, blocks=p.block_order), p)
                 trace.append({"step": "rebuild_card", "card_id": card_id, "version": c.version})
-            elif o.get("op") in ("add_template", "add_feature"):
+            elif o.get("op") in ("delete_template", "delete_feature"):
                 kind = o["op"].split("_")[1]
-                d = make_draft(kind, o.get("request") or message, company_id, p.profile_id, deadline=deadline, conv=conv)
+                target = o.get(kind) or ""
+                mine = ({i: t.title for i, t in own_templates(company_id).items()} if kind == "template"
+                        else {f.name: f.title for f in own_features(company_id)})
+                if target not in mine:
+                    failed.append(f"«{target}» — не ваш {'шаблон' if kind == 'template' else 'признак'}: удалить можно только "
+                                  "свои, а тему командного шаблона — скрыть в ленте")
+                    continue
+                d = make_delete_draft(kind, target, mine[target], company_id, p.profile_id, conv)
+                extra["draft"] = d
+                trace.append({"step": f"draft_delete_{kind}", "draft_id": d["draft_id"]})
+                parts.append(draft_text(d))
+            elif o.get("op") in ("add_template", "add_feature", "edit_template"):
+                kind = "template" if o["op"].endswith("template") else "feature"
+                base = o.get("template") if o["op"] == "edit_template" else None
+                if o["op"] == "edit_template" and base not in own_templates(company_id):
+                    failed.append(f"«{base}» — не ваш шаблон: изменить можно только свои. Можно сделать свой шаблон "
+                                  "на эту тему или скрыть тему в ленте")
+                    continue
+                d = make_draft(kind, o.get("request") or message, company_id, p.profile_id, deadline=deadline, conv=conv,
+                               base_id=base)
                 extra["draft"] = d
                 trace.append({"step": f"draft_{kind}", "draft_id": d["draft_id"], "status": d["status"], "error": d["error"]})
                 what = "шаблона" if kind == "template" else "признака"
