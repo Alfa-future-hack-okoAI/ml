@@ -23,6 +23,13 @@ from alfa_ml.contracts import AiPreparationRequested, Card, CollectedNews, Proce
 
 log = logging.getLogger("alfa_ml")
 LEVELS = {"low": 1, "medium": 2, "high": 3}
+
+
+def shown_level(status: str, level: str) -> int:
+    """Уровень для фильтра «показывать от уровня»: карточка с меткой «Высокий риск» проходит фильтр «только высокий»,
+    какой бы ни был уровень. Иначе пользователь просит «только важное» и теряет карточки с самой тревожной меткой
+    (прогон 28.11: высокий риск среднего уровня скрывался)."""
+    return LEVELS["high"] if status == "high_risk" else LEVELS.get(level, 1)
 BUDGET_RUB = config.BUDGET_RUB
 
 
@@ -134,7 +141,7 @@ def _pick(sel: Selection, uid: str, company: dict, p: Profile) -> tuple[list, li
                             "reason": f"то же событие, что «{taken[sid][0]}»: {story[a.news_id]['why'] or 'один сюжет'}"})
             continue
         chans = pl.channels(a, uid, company)
-        level = max((LEVELS[c.level] for c in chans), default=1)
+        level = max((shown_level(c.status, c.level) for c in chans), default=1)
         tids = {c.template_id for c in chans} or {h.template_id for h in a.templates}
         if level < LEVELS[p.min_level] or tids <= set(p.muted_templates) or mentions(a.title, p.muted_topics):
             skipped.append({"event_id": a.event_id, "score": m.score, "reason": "профиль роли скрыл бы карточку"})
@@ -455,7 +462,7 @@ def mentions(text: str, topics: list[str]) -> bool:
 
 
 def view(card: Card, p: Profile) -> ProfileView | None:
-    if card.event_id in p.hidden_events or LEVELS[card.level] < LEVELS[p.min_level]:
+    if card.event_id in p.hidden_events or shown_level(card.status, card.level) < LEVELS[p.min_level]:
         return None
     tids = card_templates(card)
     if tids and tids <= set(p.muted_templates):
@@ -796,8 +803,9 @@ def company_view(company_id: str) -> dict:
 
 
 # ── операции изменения: профиль показа (закрытый список) ────────────────────
-MIN_LEVEL_TEXT = {"low": "показываются все карточки", "medium": "показываются карточки среднего и высокого уровня",
-                  "high": "показываются только карточки высокого уровня"}
+MIN_LEVEL_TEXT = {"low": "показываются все карточки",
+                  "medium": "показываются карточки среднего и высокого уровня и все с высоким риском",
+                  "high": "показываются только карточки высокого уровня и с высоким риском"}
 _EVENT_OP_TEXT = {"pin": "новость закреплена", "hide": "новость скрыта", "unpin": "новость откреплена",
                   "unhide": "новость возвращена в ленту"}
 

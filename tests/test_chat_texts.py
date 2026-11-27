@@ -71,8 +71,18 @@ def test_topic_word_can_be_muted_and_focus_removed(monkeypatch):
     p = Profile(profile_id="p", role="CFO", title="x", focus_topics=["ставка"])
     q, done = service.apply_ops(p, [{"op": "mute_topic", "topic": "Крипт"}, {"op": "unfocus", "topic": "Ставка"}])
     assert q.muted_topics == ["Крипт"] and q.focus_topics == [] and len(done) == 2
-    card = Card.model_construct(event_id="e", level="high", score=1.0, channels=[], event_table=[], factors=[],
+    card = Card.model_construct(event_id="e", status="opportunity", level="high", score=1.0, channels=[], event_table=[], factors=[],
                                 what_happened=[Claim.model_construct(text="Биржа запустила криптовалютные фьючерсы")],
                                 why_important=[], consequences=[])
     assert service.view(card, q) is None
     assert service.view(card, p.model_copy(update={"focus_topics": []})) is not None
+
+
+def test_high_risk_card_passes_high_level_filter():
+    from alfa_ml.contracts import Card
+    p = Profile(profile_id="p", role="CFO", title="x", min_level="high")
+    mk = lambda status, level: Card.model_construct(event_id="e", status=status, level=level, score=1.0, channels=[],
+                                                   event_table=[], factors=[], what_happened=[], why_important=[],
+                                                   consequences=[])
+    assert service.view(mk("high_risk", "medium"), p) is not None
+    assert service.view(mk("opportunity", "medium"), p) is None
