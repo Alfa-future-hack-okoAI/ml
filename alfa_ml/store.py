@@ -108,6 +108,12 @@ def add_chat_turn(conv: str, role: str, content: str):
         _db.commit()
 
 
+def user_turns_since(conv: str, ts: str) -> int:
+    """Сколько сообщений пользователя в разговоре сохранено после момента ts."""
+    with _lock:
+        return _db.execute("select count(*) from chat_turns where conv=? and role='user' and ts>?", (conv, ts)).fetchone()[0]
+
+
 def chat_history(conv: str, n: int = 6) -> list[dict]:
     """Последние n реплик разговора, старые первыми."""
     with _lock:
@@ -399,8 +405,13 @@ def save_draft(draft_id: str, kind: str, status: str, d: dict):
 
 def draft(draft_id: str) -> dict | None:
     with _lock:
-        row = _db.execute("select json, status, kind from drafts where draft_id=?", (draft_id,)).fetchone()
-    return {**json.loads(row[0]), "status": row[1], "kind": row[2], "draft_id": draft_id} if row else None
+        row = _db.execute("select json, status, kind, ts from drafts where draft_id=?", (draft_id,)).fetchone()
+    return {**json.loads(row[0]), "status": row[1], "kind": row[2], "ts": row[3], "draft_id": draft_id} if row else None
+
+
+def draft_body(d: dict) -> dict:
+    """Черновик без полей, которые хранятся колонками таблицы, — для повторного save_draft."""
+    return {k: v for k, v in d.items() if k not in ("status", "kind", "draft_id", "ts")}
 
 
 def pending_draft(profile_id: str) -> dict | None:

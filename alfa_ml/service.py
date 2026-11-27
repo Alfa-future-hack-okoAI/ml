@@ -2,6 +2,7 @@
 чат и изменение конфигурации через закрытый список операций (профиль, данные компании, карточка, шаблоны, признаки)."""
 import hashlib
 import math
+import re
 import json
 import logging
 import threading
@@ -901,7 +902,8 @@ def rebuild_card(card_id: str, instruction: str | None, *, deadline: float | Non
 
 
 # ── операции изменения: новый шаблон или признак — черновик → проверка → подтверждение ──
-def make_draft(kind: str, request: str, company_id: str, profile_id: str, *, deadline: float | None = None) -> dict:
+def make_draft(kind: str, request: str, company_id: str, profile_id: str, *, deadline: float | None = None,
+               conv: str | None = None) -> dict:
     """LLM пишет YAML по просьбе, код проверяет; при ошибке — одна попытка исправить. Применяется только после подтверждения."""
     example = (config.TEMPLATES_DIR / "key_rate.yaml").read_text(encoding="utf-8")
     feats = features.load_all()
@@ -929,7 +931,9 @@ def make_draft(kind: str, request: str, company_id: str, profile_id: str, *, dea
         break
     did = pl.new_id()
     d = {"profile_id": profile_id, "company_id": company_id, "request": request, "yaml": text, "error": error,
-         "explanation": out.get("explanation", "")}
+         "explanation": out.get("explanation", ""), "conv": conv}
+    while old_pending := store.pending_draft(profile_id):   # новый черновик заменяет прежний: подтверждается последний
+        store.save_draft(old_pending["draft_id"], old_pending["kind"], "superseded", store.draft_body(old_pending))
     store.save_draft(did, kind, "invalid" if error else "pending", d)
     if not error and kind == "template":
         d["preview"] = obj.model_dump()
@@ -949,7 +953,7 @@ def apply_draft(draft_id: str) -> dict:
         ft = features.validate(d["yaml"], data.RAW_FIELDS).model_copy(update={"author": author, "scope": scope})
         ft = features.save(ft)
         res = {"applied": "feature", "name": ft.name, "title": ft.title, "version": ft.version, "scope": scope}
-    store.save_draft(draft_id, d["kind"], "applied", {k: v for k, v in d.items() if k not in ("status", "kind", "draft_id")})
+    store.save_draft(draft_id, d["kind"], "applied", store.draft_body(d))
     return res
 
 
@@ -986,7 +990,7 @@ def chat(company_id: str, p: Profile, message: str, card_id: str | None = None,
     hist = [{"role": h["role"], "content": str(h["content"])[:HISTORY_CHARS]} for h in hist[-HISTORY_TURNS:]]
     tok = llm.op_deadline.set(time.monotonic() + config.CHAT_DEADLINE_S)
     try:
-        out = _chat(company_id, p, message, card_id, hist, article=article)
+        out = _chat(company_id, p, message, card_id, hist, article=article, conv=conv)
     finally:
         llm.op_deadline.reset(tok)
     store.add_chat_turn(conv, "user", message)
@@ -1066,7 +1070,7 @@ def result_text(done: list[str], failed: list[str], reason: str | None = None) -
 
 def draft_text(d: dict) -> str:
     """Черновик целиком словами: пользователь видит, что подтверждает (фронту не нужно отдельно его рисовать)."""
-    pv = d.get("preview")
+    pv = _preview(d)
     if not pv:
         return "черновик готов — ответьте «применить», чтобы сохранить, или «отмена»"
     lines = [f"черновик шаблона «{pv['title']}» готов. Когда срабатывает: {pv['description'].strip()}"]
@@ -1099,8 +1103,93 @@ def applied_text(res: dict) -> str:
     return f"Готово: признак «{res.get('title') or res['name']}» сохранён для вашей компании."
 
 
+NEGATION = re.compile(r"\b(нет|не\s+надо|не\s+нужно|не\s+сохран\w*|не\s+применя\w*|отмен\w*|стоп|передумал\w*)\b", re.I)
+DRAFT_TTL = timedelta(minutes=30)
+
+
+def draft_is_current(d: dict, conv: str | None) -> bool:
+    """Согласие относится к черновику, только если он показан в этом же разговоре последним ответом и не старше
+    30 минут. Иначе «ок» на другой вопрос применило бы забытый черновик (прогон 28.11: «ок» через два хода)."""
+    try:
+        age = datetime.now(timezone.utc) - datetime.fromisoformat(d["ts"])
+    except (KeyError, TypeError, ValueError):
+        return False
+    if age > DRAFT_TTL:
+        return False
+    if conv is None:                     # прямой вызов без разговора (тесты, API без истории): хватает свежести
+        return True
+    # реплика пользователя, на которую показан черновик, сохраняется после него: она одна и есть «после черновика»
+    return d.get("conv") == conv and store.user_turns_since(conv, d["ts"]) <= 1
+
+
+def _preview(d: dict) -> dict:
+    """Черновик шаблона как словарь: из make_draft приходит preview, из базы — только YAML."""
+    if d.get("preview"):
+        return d["preview"]
+    if d.get("kind") == "template" and d.get("yaml"):
+        try:
+            return tpl.validate(d["yaml"]).model_dump()
+        except Exception:
+            return {}
+    return {}
+
+
+def _draft_name(d: dict) -> str:
+    pv = _preview(d)
+    what = "шаблона" if d.get("kind") == "template" else "признака"
+    return f"черновик {what}" + (f" «{pv['title']}»" if isinstance(pv, dict) and pv.get("title") else "")
+
+
+BLOCK_TEXT = {"what_happened": "что произошло", "why_important": "почему важно", "consequences": "последствия",
+              "actions": "что сделать", "bank_view": "взгляд банка"}
+HELP_TEXT = ("Я отвечаю на вопросы по новостям из ленты и по вашей компании со ссылками на источники. "
+             "Ещё я могу:\n— поднять или опустить тему в ленте («больше про ставку»), скрыть или вернуть тему;\n"
+             "— показывать только важное («только высокий уровень»), поменять порядок блоков в карточке;\n"
+             "— уточнить данные о компании («у нас 120 сотрудников») или отменить уточнение;\n"
+             "— пересобрать открытую карточку с учётом уточнений;\n"
+             "— создать свой шаблон события («сделай шаблон про санкции на ПО»): я покажу черновик, "
+             "сохраню после «применить»;\n"
+             "— показать текущие настройки: «какие у меня настройки?».")
+
+
+def settings_text(company_id: str, p: Profile) -> str:
+    """Текущие настройки словами, без модели: что скрыто, что выше или ниже в ленте, свои шаблоны, правки о компании."""
+    q = store.saved_profile(p.profile_id) or p
+    temps = tpl.load_all()
+    name = lambda t: f"«{temps[t].title}»" if t in temps else f"«{t}»"
+    lines = [f"Фильтр по уровню: {MIN_LEVEL_TEXT[q.min_level]}."]
+    if q.muted_templates:
+        lines.append("Скрытые темы: " + ", ".join(name(t) for t in q.muted_templates) + ".")
+    ws = {t: v for t, v in q.channel_weights.items() if v != 1}
+    if ws:
+        lines.append("Темы выше или ниже в ленте: " + "; ".join(
+            f"{name(t)} — {'выше' if v > 1 else 'ниже'} (вес {v:g})" for t, v in ws.items()) + ".")
+    if q.focus_topics:
+        lines.append("Особые темы (выше в ленте): " + ", ".join(f"«{t}»" for t in q.focus_topics) + ".")
+    if q.block_order != Profile.model_fields["block_order"].default:
+        lines.append("Порядок блоков в карточке: " + ", ".join(BLOCK_TEXT.get(b, b) for b in q.block_order) + ".")
+    if q.pinned_events or q.hidden_events:
+        lines.append(f"Закреплено новостей: {len(q.pinned_events)}, скрыто: {len(q.hidden_events)}.")
+    own = [t.title for t in temps.values() if t.author.startswith("user:") and company_id in (t.scope or [])]
+    if own:
+        lines.append("Свои шаблоны компании: " + ", ".join(f"«{t}»" for t in own) + ".")
+    feats = [f.title for f in features.load_all() if f.author.startswith("user:") and company_id in (f.scope or [])]
+    if feats:
+        lines.append("Свои признаки компании: " + ", ".join(f"«{t}»" for t in feats) + ".")
+    ov = [o for o in store.overrides(company_id) if o.get("name") != "_revert"]
+    if ov:
+        rows = {r.name: r for r in data.context(company_id)[2]}
+        lines.append("Уточнения о компании: " + "; ".join(
+            f"№{o['version']} " + (str(o["value"]) if o["name"] == "user_notes"
+                                   else f"{rows[o['name']].title if o['name'] in rows else o['name']} — {features._fmt(o['value'])}")
+            for o in ov) + ".")
+    if len(lines) == 1 and q.min_level == "low":
+        lines.append("Других настроек пока нет: лента показывается как для всех с вашей ролью.")
+    return "\n".join(lines)
+
+
 def _chat(company_id: str, p: Profile, message: str, card_id: str | None = None, history: list | None = None,
-          *, article: ProcessedArticle | None = None) -> dict:
+          *, article: ProcessedArticle | None = None, conv: str | None = None) -> dict:
     trace = []
     deadline = time.monotonic() + CHAT_GENERATION_SECONDS
     pending = store.pending_draft(p.profile_id)
@@ -1117,14 +1206,32 @@ def _chat(company_id: str, p: Profile, message: str, card_id: str | None = None,
     if cls == "smalltalk":
         return {"content": "Здравствуйте! Спросите о событии из ленты, уточните данные о компании или попросите изменить, что показывать.",
                 "trace": trace}
+    if cls == "confirm" and NEGATION.search(message):     # «отмена, не надо», «нет, не сохраняй» — не согласие
+        cls = "reject"
+        trace.append({"step": "route", "class": cls, "note": "в подтверждении есть отказ"})
+    if cls == "reject":
+        if not pending:
+            return {"content": "Сейчас нет черновика, который ждёт подтверждения, — отменять нечего.", "trace": trace}
+        store.save_draft(pending["draft_id"], pending["kind"], "rejected", store.draft_body(pending))
+        trace.append({"step": "reject_draft", "draft_id": pending["draft_id"]})
+        return {"content": f"Отменено: {_draft_name(pending)} не сохранён.", "trace": trace}
+    if cls == "settings":
+        return {"content": settings_text(company_id, p), "trace": trace}
+    if cls == "help":
+        return {"content": HELP_TEXT, "trace": trace}
     if cls == "confirm" and not pending:
         return {"content": "Нет черновика, который ждёт подтверждения.", "trace": trace}
+    if cls == "confirm" and not draft_is_current(pending, conv):
+        # согласие могло относиться к другому вопросу: показываем черновик заново, применяем со следующего «применить»
+        store.save_draft(pending["draft_id"], pending["kind"], "pending", store.draft_body(pending) | {"conv": conv})
+        trace.append({"step": "stale_draft", "draft_id": pending["draft_id"]})
+        return {"content": f"Уточню, чтобы не сохранить лишнего: ждёт подтверждения {_draft_name(pending)}.\n"
+                           + draft_text(pending), "trace": trace}
     if cls == "confirm":
         try:
             res = apply_draft(pending["draft_id"])
         except Exception as e:
-            store.save_draft(pending["draft_id"], pending["kind"], "rejected",
-                             {k: v for k, v in pending.items() if k not in ("status", "kind", "draft_id")} | {"error": str(e)})
+            store.save_draft(pending["draft_id"], pending["kind"], "rejected", store.draft_body(pending) | {"error": str(e)})
             trace.append({"step": "apply_draft", "draft_id": pending["draft_id"], "error": str(e)})
             return {"content": f"Не сохранено: {e}", "trace": trace}
         trace.append({"step": "apply_draft", "draft_id": pending["draft_id"], **res})
@@ -1166,7 +1273,7 @@ def _chat(company_id: str, p: Profile, message: str, card_id: str | None = None,
                 trace.append({"step": "rebuild_card", "card_id": card_id, "version": c.version})
             elif o.get("op") in ("add_template", "add_feature"):
                 kind = o["op"].split("_")[1]
-                d = make_draft(kind, o.get("request") or message, company_id, p.profile_id, deadline=deadline)
+                d = make_draft(kind, o.get("request") or message, company_id, p.profile_id, deadline=deadline, conv=conv)
                 extra["draft"] = d
                 trace.append({"step": f"draft_{kind}", "draft_id": d["draft_id"], "status": d["status"], "error": d["error"]})
                 what = "шаблона" if kind == "template" else "признака"
