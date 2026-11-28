@@ -234,7 +234,10 @@ class ChatIn(BaseModel):
 # Ответ чата считается до минуты, а прокси по дороге (туннель демо-стенда) рвёт соединение раньше, и фронтенд
 # повторяет тот же запрос. Повтор не запускает второй расчёт: он ждёт уже идущий, а готовый ответ отдаётся
 # повторам ещё CHAT_KEEP секунд. Заодно изменение профиля из чата не применяется дважды.
+# Готовый ответ отдаётся повтору, только пока в этом разговоре не было другой реплики: иначе второе «применить»
+# (к новому черновику) и второй «какие у меня настройки?» получали старый ответ, а действие не выполнялось (прогон 28.11).
 _chat_runs: dict[tuple, tuple[Future, float]] = {}
+_chat_last: dict[tuple, tuple] = {}      # разговор → ключ его последнего запроса
 _chat_lock = threading.Lock()
 _chat_pool = ThreadPoolExecutor(max_workers=4)
 CHAT_KEEP = 600
@@ -257,11 +260,15 @@ def chat(m: ChatIn):
     card_id = _context_card(m, cid)
     event_id = m.contextFeedItemId
     hist = [h.model_dump() for h in m.history] if m.history is not None else None
-    key = (m.profileId, m.role, cid, m.userId, m.message, card_id, event_id, json.dumps(hist, ensure_ascii=False))
+    conv = (m.profileId, m.role, cid, m.userId, card_id, event_id)
+    key = conv + (m.message, json.dumps(hist, ensure_ascii=False))
     now = time.monotonic()
     with _chat_lock:
         for k in [k for k, (f, t) in _chat_runs.items() if f.done() and now - t > CHAT_KEEP]:
             del _chat_runs[k]
+        if key in _chat_runs and _chat_runs[key][0].done() and _chat_last.get(conv) != key:
+            del _chat_runs[key]           # между повтором и прежним ответом была другая реплика — это новый запрос
+        _chat_last[conv] = key
         if key not in _chat_runs or (_chat_runs[key][0].done() and _chat_runs[key][0].exception()):
             role = m.role if "role" in m.model_fields_set else None
             p = _profile(m.profileId, role, cid, m.userId)
