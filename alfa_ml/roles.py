@@ -79,8 +79,24 @@ def build(card: Card, p: Profile) -> dict | None:
             "actions": [c.model_dump() for c in _clean(out.get("actions"), card, allowed)], "model": meta.get("model")}
     if not view["forYou"]:
         return None
+    view["brief"] = brief(card, view, allowed, today)
     store.save_role_view(card.card_id, card.version, p.role, view)
     return view
+
+
+def brief(card: Card, view: dict, allowed: set, today: str) -> dict | None:
+    """Плашка для беглого чтения: что случилось, что сделать, суть — всего две строки. Отдельный вызов сильной модели.
+    Поле с числом, которого нет в карточке и источниках, выбрасывается. None — модель не ответила."""
+    claims = [(b, x) for b in BLOCKS for x in getattr(card, b)]
+    try:
+        out, _ = pl.ask("card_brief", today=today, role=view["title"], claims=claims, for_you=view["forYou"],
+                        actions=view["actions"])
+    except llm.LLMError as e:
+        log.info("плашка %s не построена: %s", card.card_id, str(e)[:120])
+        return None
+    res = {k: str(out.get(k) or "").strip() for k in ("whatHappened", "action", "summary")}
+    res = {k: v for k, v in res.items() if v and _numbers(v) <= allowed}
+    return res or None
 
 
 def get(card: Card, p: Profile) -> dict | None:
