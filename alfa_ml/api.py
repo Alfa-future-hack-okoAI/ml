@@ -163,7 +163,8 @@ def summary(company_id: str, role: str | None = None, user_id: str | None = None
 @app.get("/v1/digest", summary="Дайджест-вход: одно предложение о рисках, одно о возможностях, под каждым — id карточек")
 def digest(company_id: str, role: str | None = None, user_id: str | None = None, profile_id: str | None = None):
     from alfa_ml import digest as dg
-    return dg.build(company_id, _profile(profile_id, role, company_id, user_id))
+    p = _profile(profile_id, role, company_id, user_id)
+    return dg.with_lines(dg.build(company_id, p), p)
 
 
 @app.get("/v1/summary/{summary_id}", summary="Сохранённая сводка по summaryId: ровно то, что было показано")

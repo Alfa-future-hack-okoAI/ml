@@ -49,6 +49,34 @@ def _ref(c: Card) -> dict:
             "status": c.status, "level": c.level, "statusLabel": service.status_label(c.status, c.level)}
 
 
+def _lines(c: Card, p: Profile) -> dict:
+    """Три короткие строки карточки для дайджеста в чате: что изменилось, что это для компании, что проверить.
+    Из плашки роли (brief) и надстройки роли; их нет — первые утверждения карточки. Модель здесь не вызывается."""
+    rv = roles.get(c, p) or {}
+    brief = rv.get("brief") or {}
+    first = lambda blk: next((x.text for x in getattr(c, blk)), "")
+    head = lambda xs: next((x.get("text") for x in xs or [] if isinstance(x, dict) and x.get("text")), "")
+    return {"revision": c.version,
+            "whatHappened": brief.get("whatHappened") or first("what_happened"),
+            "forCompany": head(rv.get("forYou")) or brief.get("summary") or first("why_important"),
+            "check": brief.get("action") or head(rv.get("actions")) or first("actions")}
+
+
+def with_lines(out: dict | None, p: Profile) -> dict | None:
+    """Ответ с тремя строками у каждой карточки. Считается при выдаче, а не хранится: плашки роли досчитываются
+    позже самого дайджеста, и сохранённый ответ подхватывает их без нового вызова модели."""
+    if not out:
+        return out
+    out = {**out}
+    for side in ("risks", "opportunities"):
+        if not isinstance(out.get(side), dict):
+            continue
+        part = {**out[side]}
+        part["cards"] = [{**ref, **_lines(c, p)} if (c := store.card(ref["cardId"])) else ref for ref in part["cards"]]
+        out[side] = part
+    return out
+
+
 def _key(p: Profile, company_id: str, cards: list[Card]) -> str:
     raw = json.dumps([p.profile_id, p.version, company_id, sorted((c.card_id, c.version) for c in cards)])
     return hashlib.sha256(raw.encode()).hexdigest()[:24]
