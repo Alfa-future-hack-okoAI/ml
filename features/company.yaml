@@ -47,6 +47,13 @@
   from: [region, city]
   text: "Регион регистрации: {{ v }}, {{ r.city }}"
 
+- name: city
+  title: Город регистрации
+  type: text
+  expr: r.city   # для совпадения региона новости: в новостях часто город («Уфа»), а не регион (alfa_ml/regions.py)
+  from: [city]
+  editable: false
+
 - name: revenue
   title: Выручка компании за 2025 год
   type: number
@@ -63,10 +70,12 @@
   editable: false
 
 - name: is_large
-  title: Крупный бизнес (выручка группы > 15 млрд ₽)
+  title: Крупный бизнес (собственная выручка > 2 млрд ₽ — выше порога МСП)
   type: bool
-  expr: "r.is_large if r.is_large is not None else num(f.group_revenue or f.revenue) > 15e9"   # is_large — из ml_context Account-Service
-  from: [group_revenue, revenue_company]
+  # Раньше — is_large из ml_context Account-Service, по выручке группы > 15 млрд ₽: признак стоял у 33 компаний из 84
+  # held-out, из них у 26 собственная выручка < 800 млн ₽. Налог и регулирование адресованы юрлицу, а не группе.
+  expr: "num(f.revenue) > 2e9"
+  from: [revenue_company]
   editable: false
 
 - name: client_type

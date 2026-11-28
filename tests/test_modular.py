@@ -171,7 +171,8 @@ def test_ml_context_and_excluded_company():
     import jsonschema
     raw = data.raw_from_event(REQ_ML["context"])
     f = features.compute(raw, REQ_ML["company_id"])[0]
-    assert f["is_large"] is True and f["revenue"] == pytest.approx(1580841.0) and f["group_revenue"] == pytest.approx(36887964257.0)
+    # is_large — по собственной выручке (> 2 млрд ₽), не по группе: у этой компании 1,6 млн ₽ при группе 36,9 млрд
+    assert f["is_large"] is False and f["revenue"] == pytest.approx(1580841.0) and f["group_revenue"] == pytest.approx(36887964257.0)
     assert f["buyers"]["total_rub"] == pytest.approx(3985000.0) and f["buyer_concentration"] is True
     ex = json.loads(json.dumps(REQ_ML))
     ex["context"]["ml_context"]["excluded_from_ml"] = True

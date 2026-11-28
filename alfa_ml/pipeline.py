@@ -9,7 +9,7 @@ from functools import lru_cache
 import yaml
 from jinja2 import Environment, StrictUndefined
 
-from alfa_ml import config, data, llm, reliability, sources
+from alfa_ml import config, data, llm, regions, reliability, sources
 from alfa_ml import templates as tpl
 from alfa_ml.expr import sector_hit
 from alfa_ml.contracts import (Card, Channel, Claim, CollectedNews, EventValue, Factor, Match, ProcessedArticle,
@@ -259,7 +259,7 @@ def with_user_templates(a: ProcessedArticle, company: dict) -> ProcessedArticle:
 def _article_ctx(a: ProcessedArticle, c: dict) -> dict:
     share = FUNCS["share"]
     cp = max(share(c.get("buyers"), a.okved_sections), share(c.get("suppliers"), a.okved_sections))
-    return {"okved_hit": c["okved_section"] in a.okved_sections, "okved_n": len(a.okved_sections), "region_hit": c["region"] in a.regions,
+    return {"okved_hit": c["okved_section"] in a.okved_sections, "okved_n": len(a.okved_sections), "region_hit": regions.hit(a, c),
             "counterparty_hit": cp, "countries": a.countries, "importance": a.importance, "modality": a.modality}
 
 
@@ -279,6 +279,12 @@ def _no_event(hit: TemplateHit) -> bool:
     на любой новости темы — Северный морской путь, Россельхознадзор, субсидии авиаперелётов (held-out 29.11:
     17 из 39 ложных карточек). Запасной шаблон generic не пропускается: его связь — разделы ОКВЭД самой новости."""
     return hit.template_id != "generic" and all(v.value in (None, "", "unknown") for v in hit.table)
+
+
+def rank_key(m: Match, a: ProcessedArticle) -> tuple:
+    """Порядок новостей для компании: балл связи, при равном балле — важность, затем свежесть. Раньше равные баллы
+    (у большинства компаний 2–4 в первой десятке, held-out 29.11) расставлялись по event_id, то есть случайно."""
+    return -m.score, -a.importance, -(a.published_at.timestamp() if a.published_at else 0), a.event_id
 
 
 def match(a: ProcessedArticle, uid: str, company: dict | None = None) -> Match:
