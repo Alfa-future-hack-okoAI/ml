@@ -371,7 +371,7 @@
     возможности — 72 (было 88: часть возможностей тоже была по устаревшим правилам `regulation` и `demand`).
 - **Тест:** `tests/test_chat_texts.py::test_high_risk_label_and_filter_follow_level`,
   `::test_key_rate_hold_is_low_risk_and_fuel_needs_price_up`, `::test_old_cards_get_status_of_new_rule_version`.
-- **Коммит:** см. следующий.
+- **Коммит:** 25988a3.
 
 ## Изменения Baben в `main-final`, 21–23.11
 
