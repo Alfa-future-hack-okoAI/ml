@@ -91,10 +91,13 @@ def finish_news_publication(event_id: str, news_id: str, status: str):
 
 
 def save_summary(summary_id: str, body: dict):
-    """Снимок сводки: id — хэш содержимого, поэтому повтор той же сводки не плодит записей."""
-    with _lock:
+    """Сохранить снимок и вернуть канонический документ для его неизменяемого ID."""
+    with _lock, _db:
         _db.execute("insert or ignore into summaries values (?,?,?)", (summary_id, json.dumps(body, ensure_ascii=False), _now()))
-        _db.commit()
+        row = _db.execute("select json from summaries where summary_id=?", (summary_id,)).fetchone()
+        if row is None:
+            raise RuntimeError(f"Summary {summary_id} was not stored")
+        return json.loads(row[0])
 
 
 def summary(summary_id: str) -> dict | None:
