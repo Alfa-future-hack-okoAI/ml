@@ -68,14 +68,32 @@ def test_summary_is_pinned_by_id(monkeypatch):
 
     from alfa_ml import api, data
 
+    timestamps = iter((T0, T0 + timedelta(days=1), T0 + timedelta(days=2)))
+
+    class SummaryDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            current = next(timestamps, None)
+            if current is None:
+                return datetime.now(tz)
+            return current.astimezone(tz) if tz else current.replace(tzinfo=None)
+
+    monkeypatch.setattr(service, "datetime", SummaryDateTime)
+    monkeypatch.setattr(store, "clock", lambda: T0)
+
     uid, p = data.demo_companies()[0], store.profile(f"pin-{uuid.uuid4().hex}")
     a = _art(f"a{uuid.uuid4().hex}", "Банк России сохранил ключевую ставку на уровне 14%", 0)
     card = _card(a.event_id)
     monkeypatch.setattr(service, "feed_views", lambda *k: [service.view(card, p)])
     first, again = service.summary(uid, p, prepare_role_views=False), service.summary(uid, p, prepare_role_views=False)
     assert first["summaryId"] == again["summaryId"] and first["cardVersions"] == {card.card_id: 1}
+    assert first["calculatedAt"] == again["calculatedAt"] == T0.isoformat()
+    assert store.summary(first["summaryId"]) == first == store.summary(again["summaryId"])
     card = card.model_copy(update={"version": 2})
-    assert service.summary(uid, p, prepare_role_views=False)["summaryId"] != first["summaryId"]
+    changed = service.summary(uid, p, prepare_role_views=False)
+    assert changed["summaryId"] != first["summaryId"]
+    assert changed["calculatedAt"] == (T0 + timedelta(days=2)).isoformat()
+    assert store.summary(changed["summaryId"]) == changed
     c = TestClient(api.app)
     assert c.get(f"/api/news/summary/{first['summaryId']}").json() == first
     assert c.get("/api/news/summary/нет-такой").status_code == 404

@@ -674,8 +674,7 @@ def summary(company_id: str, p: Profile, period: str = "24h", include_period_tot
     if include_period_totals:
         body["totalEventsByPeriod"] = totals
     out = _summary_document(body, datetime.now(timezone.utc).isoformat())
-    store.save_summary(out["summaryId"], out)
-    return out
+    return store.save_summary(out["summaryId"], out)
 
 
 def _summary_body(company_id: str, f: dict, p: Profile, highlights: list[dict], views: list[ProfileView],
