@@ -7,6 +7,7 @@
 import hashlib
 import json
 import logging
+import threading
 from datetime import datetime, timezone
 
 from alfa_ml import llm, pipeline as pl, roles, service, store
@@ -17,6 +18,8 @@ log = logging.getLogger("alfa_ml.digest")
 WEEK_HOURS, EARLIER_HOURS = 168, 720
 PER_SIDE = 3
 LEVELS = {"low": 1, "medium": 2, "high": 3}
+_locks: dict[str, threading.Lock] = {}
+_locks_guard = threading.Lock()
 
 
 def _pick(views, status: str) -> list:
@@ -63,6 +66,26 @@ def build(company_id: str, p: Profile) -> dict:
     key = _key(p, company_id, cards)
     if cached := store.digest(key):
         return cached
+    # фоновый прогрев (warm) и запрос BI могут прийти одновременно: модель считает один раз, второй ждёт
+    with _locks_guard:
+        lock = _locks.setdefault(key, threading.Lock())
+    with lock:
+        if cached := store.digest(key):
+            return cached
+        return _generate(key, p, company_id, risks, opps, earlier, cards)
+
+
+def warm(company_id: str, p: Profile):
+    """Посчитать дайджест заранее, в фоне: BI ждёт ML недолго, а первый вызов модели длиннее (summary)."""
+    def run():
+        try:
+            build(company_id, p)
+        except Exception:
+            log.exception("фоновый дайджест %s не построен", company_id)
+    threading.Thread(target=run, daemon=True, name=f"digest-{company_id}").start()
+
+
+def _generate(key, p, company_id, risks, opps, earlier, cards) -> dict:
     out = {"risks": {"text": None, "cards": [_ref(v.card) for v in risks]},
            "opportunities": {"text": None, "cards": [_ref(v.card) for v in opps or earlier],
                              "fromEarlierWeeks": bool(earlier)},

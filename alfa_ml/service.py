@@ -663,6 +663,8 @@ def summary(company_id: str, p: Profile, period: str = "24h", include_period_tot
     vs, same = _one_per_story(feed_views(company_id, p, hours))
     if prepare_role_views:
         roles.prepare_async([v.card for v in vs[:10]], p)     # недостающие надстройки роли — в фоне, к следующей загрузке
+        from alfa_ml import digest                             # два предложения дайджеста — тоже заранее, в фоне
+        digest.warm(company_id, p)
     f = data.context(company_id)[0]
     highlights = [highlight(v, p, i, same.get(v.card.event_id)) for i, v in enumerate(vs[:10], 1)]
     body = _summary_body(company_id, f, p, highlights, vs, totals.get(period, totals.get("24h", 0)),

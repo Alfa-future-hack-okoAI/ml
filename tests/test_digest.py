@@ -70,3 +70,19 @@ def test_digest_endpoint(monkeypatch):
     monkeypatch.setattr(digest, "build", lambda cid, p: {"risks": {"text": "r", "cards": []}, "company": cid})
     r = TestClient(api.app).get("/v1/digest", params={"company_id": data.demo_companies()[0], "role": "CFO"})
     assert r.status_code == 200 and r.json()["risks"]["text"] == "r"
+
+
+def test_concurrent_builds_call_model_once(monkeypatch):
+    import threading
+    import time
+    week = [_view(1, "high_risk", "high", 1)]
+
+    def slow(ctx):
+        time.sleep(0.3)
+        return {"risks": "Дорогой кредит", "opportunities": "Нет"}
+    calls = _setup(monkeypatch, week, answer=slow)
+    results = []
+    threads = [threading.Thread(target=lambda: results.append(digest.build("U", P))) for _ in range(2)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert len(calls) == 1 and results[0] == results[1]
