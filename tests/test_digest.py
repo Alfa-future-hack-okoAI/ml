@@ -93,3 +93,21 @@ def test_cached_returns_only_ready_digest(monkeypatch):
     assert digest.cached("U", P) is None and not calls
     d = digest.build("U", P)
     assert digest.cached("U", P) == d and len(calls) == 1
+
+
+def test_cards_get_three_lines_from_the_role_brief_or_the_card(monkeypatch):
+    with_brief, plain = _view(1, "high_risk", "high", 1).card, _view(2, "opportunity", "low", 1).card
+    plain.actions = [type(plain.what_happened[0]).model_construct(text="Проверить договор", kind="ai", source_ids=[])]
+    views = {"c1": {"forYou": [{"text": "Кредит дорожает"}], "actions": [{"text": "Длинное действие"}],
+                    "brief": {"whatHappened": "ЦБ сохранил ставку", "action": "Проверьте дату пересмотра"}}}
+    monkeypatch.setattr(digest.store, "card", {"c1": with_brief, "c2": plain}.get)
+    monkeypatch.setattr(digest.roles, "get", lambda c, p: views.get(c.card_id))
+    out = digest.with_lines({"risks": {"text": "r", "cards": [{"cardId": "c1"}, {"cardId": "gone"}]},
+                             "opportunities": {"text": None, "cards": [{"cardId": "c2"}]}}, P)
+    first, gone = out["risks"]["cards"]
+    assert first == {"cardId": "c1", "revision": 1, "whatHappened": "ЦБ сохранил ставку",
+                     "forCompany": "Кредит дорожает", "check": "Проверьте дату пересмотра"}
+    assert gone == {"cardId": "gone"}
+    assert out["opportunities"]["cards"][0]["check"] == "Проверить договор"
+    assert out["opportunities"]["cards"][0]["whatHappened"] == "Ставка 14% держит кредит дорогим"
+    assert digest.with_lines(None, P) is None
