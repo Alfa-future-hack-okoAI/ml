@@ -160,6 +160,12 @@ def summary(company_id: str, role: str | None = None, user_id: str | None = None
                            include_period_totals, prepare_role_views=prepare_role_views)
 
 
+@app.get("/v1/digest", summary="Дайджест-вход: одно предложение о рисках, одно о возможностях, под каждым — id карточек")
+def digest(company_id: str, role: str | None = None, user_id: str | None = None, profile_id: str | None = None):
+    from alfa_ml import digest as dg
+    return dg.build(company_id, _profile(profile_id, role, company_id, user_id))
+
+
 @app.get("/v1/summary/{summary_id}", summary="Сохранённая сводка по summaryId: ровно то, что было показано")
 def summary_by_id(summary_id: str):
     return store.summary(summary_id) or _404()

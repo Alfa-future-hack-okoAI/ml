@@ -36,6 +36,7 @@ create table if not exists legacy_result_summaries (
     result_id text, reader text, summary_id text not null, primary key (result_id, reader)
 );
 create table if not exists chat_turns (conv text, ts text, role text, content text);
+create table if not exists digests (key text primary key, json text, ts text);
 create index if not exists chat_turns_conv on chat_turns (conv, ts);
 """)
 _lock = threading.RLock()
@@ -211,6 +212,18 @@ def card(card_id: str) -> Card | None:
     with _lock:
         row = _db.execute("select json from cards where card_id=?", (card_id,)).fetchone()
     return Card.model_validate_json(row[0]) if row else None
+
+
+def digest(key: str) -> dict | None:
+    with _lock:
+        row = _db.execute("select json from digests where key=?", (key,)).fetchone()
+    return json.loads(row[0]) if row else None
+
+
+def save_digest(key: str, d: dict):
+    with _lock:
+        _db.execute("insert or replace into digests values (?,?,?)", (key, json.dumps(d, ensure_ascii=False), _now()))
+        _db.commit()
 
 
 def update_card_rules(previous: Card, updated: Card) -> bool:
