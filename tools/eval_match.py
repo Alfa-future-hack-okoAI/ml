@@ -12,7 +12,12 @@
 Запуск:   uv run python -X utf8 tools/eval_match.py [--max-rub 100] [--days 7] [--workers 4] [--companies U_1,U_2]
 Без ключа (или --no-label) — только отчёт по уже размеченным парам; так его пересчитывают после правки шаблонов.
 Отчёт — по всем размеченным парам выбранных компаний. Итог — docs/quality/match_eval.md и match_eval.json.
+
+--split train|test: обычное случайное разбиение размеченных пар 70/30 (split_of). Правила шаблонов подбираются только
+по train; test считается один раз после заморозки правил, и на слайд идут его числа. С --split компании — все
+из файла меток, если --companies не задан явно.
 """
+import hashlib
 import argparse
 import json
 import os
@@ -38,10 +43,20 @@ FINAL_COMPANIES = ["U_119157", "U_131546", "U_186149", "U_240744", "U_85503", "U
                    "U_9030", "U_79909", "U_79924"]
 
 
-def load_labels() -> dict:
+TEST_SHARE = 0.3
+
+
+def split_of(company_id: str, news_id: str) -> str:
+    """train или test. По хешу пары, а не по порядку строк: часть пары не меняется, когда метки дописываются,
+    и у разметки аналитика пары попадают в те же части."""
+    h = int(hashlib.sha1(f"{company_id}|{news_id}".encode()).hexdigest()[:8], 16)
+    return "test" if h % 1000 < TEST_SHARE * 1000 else "train"
+
+
+def load_labels(path: Path = LABELS) -> dict:
     have = {}
-    if LABELS.exists():
-        for line in LABELS.read_text(encoding="utf-8").splitlines():
+    if path.exists():
+        for line in path.read_text(encoding="utf-8").splitlines():
             r = json.loads(line)
             have[(r["company_id"], r["news_id"])] = r
     return have
@@ -107,7 +122,8 @@ def report(rows, args, spent):
                       for f, v in fac.items()), key=lambda x: (-x["label_0"] / x["fired"], -x["fired"]))
     fp = sorted((r for r in rows if r["label"] == 0 and r["score"] >= thr), key=lambda r: -r["score"])
     fn = [r for r in rows if r["label"] == 2 and r["score"] < thr]
-    summary = {"labeler": config.EVAL_MODELS["judge"], "labels_by": "модель (не люди); в пайплайне не участвует",
+    summary = {"labeler": args.labeler if args.labels else config.EVAL_MODELS["judge"],
+               "labels_by": "эксперт" if args.labels else "модель (не люди); в пайплайне не участвует",
                "companies": len({r["company_id"] for r in rows}), "pairs": n, "threshold": thr,
                "okved_sections": sorted({r["c_okved"] for r in rows}), "confusion": conf, "threshold_sweep": sweep,
                "factors": factors, "spent_rub_this_run": round(spent, 2)}
@@ -146,12 +162,22 @@ def main():
     ap.add_argument("--border", type=int, default=4)
     ap.add_argument("--rand", type=int, default=3)
     ap.add_argument("--workers", type=int, default=4)
-    ap.add_argument("--companies", default=",".join(FINAL_COMPANIES))
+    ap.add_argument("--companies", default=None)
+    ap.add_argument("--split", choices=["train", "test"], help="только пары этой части (split_of)")
     ap.add_argument("--tag", default="match_eval")
     ap.add_argument("--no-label", action="store_true")
+    ap.add_argument("--labels", help="метки эксперта (docs/quality/expert/labels_*.jsonl): без модели, "
+                                     "отчёт — <tag>_<labeler>.md")
+    ap.add_argument("--labeler", default="expert", help="подпись разметчика в отчёте и имени файла")
     args = ap.parse_args()
-    args.companies = [c for c in args.companies.split(",") if c]
-    have = load_labels()
+    if args.labels:
+        args.no_label, args.tag = True, f"{args.tag}_{args.labeler}"
+    have = load_labels(Path(args.labels)) if args.labels else load_labels()
+    if args.split:
+        args.no_label, args.tag = True, f"{args.tag}_{args.split}"
+        have = {k: v for k, v in have.items() if split_of(*k) == args.split}
+    args.companies = ([c for c in args.companies.split(",") if c] if args.companies else
+                      sorted({k[0] for k in have}) if args.split else FINAL_COMPANIES)
     arts_all = [a for a in store.articles(24 * args.days, pl.TRIAGE_MIN) if a.templates]
     heads = stories.group(arts_all)              # одно событие — одна пара, пересказы не берём
     arts = [a for a in arts_all if heads.get(a.news_id, {}).get("story_id", a.news_id) == a.news_id]

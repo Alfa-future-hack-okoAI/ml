@@ -41,7 +41,7 @@ def profile_text(uid: str) -> str:
 
 def methods(arts, uid, company):
     """Три способа упорядочить одни и те же новости для компании."""
-    ours = sorted(arts, key=lambda a: -pl.match(a, uid, company).score)
+    ours = sorted(arts, key=lambda a: pl.rank_key(pl.match(a, uid, company), a))
     okved = sorted(arts, key=lambda a: (company["okved_section"] not in a.okved_sections, -a.importance,
                                         -(a.published_at.timestamp() if a.published_at else 0)))
     fresh = sorted(arts, key=lambda a: (-a.importance, -(a.published_at.timestamp() if a.published_at else 0)))
@@ -60,11 +60,15 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--max-rub", type=float, default=40)
     ap.add_argument("--days", type=int, default=7)
+    ap.add_argument("--labels", help="метки эксперта (docs/quality/expert/labels_*.jsonl): модель не вызывается, "
+                                     "отчёт — ranking_eval_<labeler>.md")
+    ap.add_argument("--labeler", default="expert", help="подпись разметчика в отчёте и имени файла")
     args = ap.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
+    labels_file = Path(args.labels) if args.labels else LABELS
     have = {}
-    if LABELS.exists():
-        for line in LABELS.read_text(encoding="utf-8").splitlines():
+    if labels_file.exists():
+        for line in labels_file.read_text(encoding="utf-8").splitlines():
             r = json.loads(line)
             have[(r["company_id"], r["news_id"])] = r
     arts_all = [a for a in store.articles(24 * args.days, pl.TRIAGE_MIN) if a.templates]
@@ -79,7 +83,7 @@ def main():
         pool.update({a.news_id: a for a in rnd.sample(arts, min(5, len(arts)))})
         prof = profile_text(uid)
         for nid, a in pool.items():
-            if (uid, nid) in have:
+            if (uid, nid) in have or args.labels:     # метки эксперта не докупаются у модели
                 continue
             if spent >= args.max_rub:
                 print(f"потолок {args.max_rub} ₽ достигнут — разметка неполная")
@@ -105,7 +109,8 @@ def main():
             res["ndcg_at_10"].append(ndcg(labs, 10))
     labeled = [r for r in have.values() if r["company_id"] in data.demo_companies()]
     summary = {
-        "labeler": config.EVAL_MODELS["judge"], "labels_by": "модель (не люди); в пайплайне не участвует",
+        "labeler": args.labeler if args.labels else config.EVAL_MODELS["judge"],
+        "labels_by": "эксперт" if args.labels else "модель (не люди); в пайплайне не участвует",
         "companies": len(data.demo_companies()), "pairs": len(labeled), "news_window_days": args.days,
         "label_share": {str(g): round(sum(1 for r in labeled if r["label"] == g) / max(1, len(labeled)), 3) for g in (0, 1, 2)},
         "metrics": {name: {k: round(sum(v) / len(v), 3) for k, v in m.items()} for name, m in results.items()},
@@ -114,7 +119,8 @@ def main():
                                   for name, m in results.items()},
         "spent_rub_this_run": round(spent, 2),
     }
-    (OUT / "ranking_eval.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1), encoding="utf-8")
+    stem = f"ranking_eval_{args.labeler}" if args.labels else "ranking_eval"
+    (OUT / f"{stem}.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1), encoding="utf-8")
     lines = ["# Отбор новостей: наш балл против простых вариантов\n",
              f"Разметка: {summary['labeler']} ({summary['labels_by']}), {summary['pairs']} пар, "
              f"{summary['companies']} компании, новости за {args.days} дн. Доли меток 0/1/2: "
@@ -125,7 +131,7 @@ def main():
     lines += ["", "nDCG@10 по компаниям (5 компаний — мало для вывода о среднем; смотрите, везде ли разница в одну сторону):", "",
               "| Способ | " + " | ".join(comps) + " |", "|---" * (len(comps) + 1) + "|"]
     lines += [f"| {n} | " + " | ".join(f"{v[c]:.2f}" for c in comps) + " |" for n, v in summary["ndcg_at_10_by_company"].items()]
-    (OUT / "ranking_eval.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (OUT / f"{stem}.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     print(json.dumps(summary, ensure_ascii=False, indent=1))
 
 
