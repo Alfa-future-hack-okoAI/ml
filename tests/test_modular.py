@@ -609,6 +609,40 @@ def test_role_view_drops_invented_numbers_and_foreign_sources(monkeypatch):
     assert roles.get(card, p) == v and roles.get(card.model_copy(update={"version": 2}), p) is None
 
 
+
+def test_old_role_view_gets_brief_in_background(monkeypatch):
+    """Надстройка, построенная до плашки (нет ключа brief), получает плашку при следующей подготовке; надстройка
+    роли заново не строится, а неудачная плашка (None) не запрашивается повторно."""
+    from alfa_ml import roles
+    from alfa_ml.contracts import Card, Claim, Sentence
+
+    src = Sentence(id="news:y:s1", kind="news", doc="interfax", text="Банк России сохранил ставку 14%.")
+    card = Card(card_id="card_brief_old", event_id="e", company_id=UID, status="high_risk", level="low", score=0.5,
+                what_happened=[Claim(text="ЦБ сохранил ставку 14%", kind="fact", source_ids=["news:y:s1"])],
+                why_important=[], consequences=[], actions=[], bank_view=[], channels=[], factors=[],
+                sources={src.id: src}, company_features=[], disclaimer="", trace=[], created_at=datetime.now(timezone.utc))
+    p = store.profile("u:brief", "TREASURER")
+    old = {"role": p.role, "title": p.title, "forYou": [{"text": "Долг не подешевеет", "kind": "ai", "source_ids": ["news:y:s1"]}],
+           "actions": [{"text": "Проверьте график платежей", "kind": "ai", "source_ids": ["news:y:s1"]}]}
+    store.save_role_view(card.card_id, card.version, p.role, old)
+    calls = []
+
+    def ask(name, **k):
+        calls.append(name)
+        return {"whatHappened": "ЦБ сохранил ставку", "action": "Проверьте дату пересмотра ставки"}, {"model": "m"}
+    monkeypatch.setattr(pipeline, "ask", ask)
+    monkeypatch.setattr(config, "LLM_MODE", "live")
+    started = []
+    monkeypatch.setattr(roles.threading, "Thread", lambda target, daemon: started.append(target) or type("T", (), {"start": lambda self: None})())
+    roles.prepare_async([card], p)
+    started.pop()()
+    assert calls == ["card_brief"]
+    v = roles.get(card, p)
+    assert v["brief"]["action"] == "Проверьте дату пересмотра ставки" and v["forYou"] == old["forYou"]
+    store.save_role_view(card.card_id, card.version, p.role, {**old, "brief": None})
+    roles.prepare_async([card], p)
+    assert not started and calls == ["card_brief"]
+
 def test_chat_retry_waits_for_running_answer(monkeypatch):
     """Туннель рвёт соединение раньше, чем готов ответ, и фронтенд повторяет запрос: повтор ждёт идущий расчёт,
     а не запускает второй."""

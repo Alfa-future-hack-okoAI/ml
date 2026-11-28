@@ -68,7 +68,7 @@ def build(card: Card, p: Profile) -> dict | None:
     """Вызов модели: надстройка роли над карточкой. None — модель недоступна или ничего не прошло проверку."""
     claims = [(b, x) for b in BLOCKS for x in getattr(card, b)]
     try:
-        today = (datetime.fromisoformat(config.AS_OF) if config.AS_OF else datetime.now(timezone.utc)).strftime("%d.%m.%Y")
+        today = _today()
         out, meta = pl.ask("role_view", today=today, role=p.title, focus=", ".join(p.focus_topics) or "—", claims=claims,
                            sources=list(card.sources.values()))
     except llm.LLMError as e:
@@ -80,6 +80,18 @@ def build(card: Card, p: Profile) -> dict | None:
     if not view["forYou"]:
         return None
     view["brief"] = brief(card, view, allowed, today)
+    store.save_role_view(card.card_id, card.version, p.role, view)
+    return view
+
+
+def _today() -> str:
+    return (datetime.fromisoformat(config.AS_OF) if config.AS_OF else datetime.now(timezone.utc)).strftime("%d.%m.%Y")
+
+
+def add_brief(card: Card, p: Profile, view: dict) -> dict:
+    """Надстройка построена до появления плашки (нет ключа brief) — досчитать плашку и сохранить.
+    Ключ ставится и при неудаче (None), чтобы не повторять вызов на каждой загрузке."""
+    view = {**view, "brief": brief(card, view, _allowed_numbers(card), _today())}
     store.save_role_view(card.card_id, card.version, p.role, view)
     return view
 
@@ -107,7 +119,8 @@ def prepare_async(cards: list[Card], p: Profile):
     """Построить недостающие надстройки в фоне: GET-сводка не ждёт модель, следующая загрузка их покажет."""
     if config.LLM_MODE == "replay":
         return
-    todo = [c for c in cards if get(c, p) is None and (c.card_id, c.version, p.role) not in _busy]
+    # нет надстройки — построить; надстройка старая, без плашки, — досчитать только плашку (точка входа берёт из неё заголовок)
+    todo = [c for c in cards if (c.card_id, c.version, p.role) not in _busy and ((v := get(c, p)) is None or "brief" not in v)]
     if not todo:
         return
     with _busy_lock:
@@ -116,7 +129,8 @@ def prepare_async(cards: list[Card], p: Profile):
     def run():
         for c in todo:
             try:
-                build(c, p)
+                view = get(c, p)
+                build(c, p) if view is None else add_brief(c, p, view)
             finally:
                 with _busy_lock:
                     _busy.discard((c.card_id, c.version, p.role))
