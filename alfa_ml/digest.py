@@ -38,6 +38,14 @@ def _material(c: Card, p: Profile) -> dict:
             "channels": "; ".join(f"{ch.channel}: {ch.because}" for ch in c.channels if ch.status == c.status)}
 
 
+def _ref(c: Card) -> dict:
+    """Карточка под предложением: чем её открыть (новость), что показать (заголовок, метка)."""
+    a = store.article(c.event_id)
+    return {"cardId": c.card_id, "newsId": a.news_id if a else None, "title": a.title if a else "",
+            "publishedAt": a.published_at.isoformat() if a and a.published_at else None,
+            "status": c.status, "level": c.level, "statusLabel": service.status_label(c.status, c.level)}
+
+
 def _key(p: Profile, company_id: str, cards: list[Card]) -> str:
     raw = json.dumps([p.profile_id, p.version, company_id, sorted((c.card_id, c.version) for c in cards)])
     return hashlib.sha256(raw.encode()).hexdigest()[:24]
@@ -55,8 +63,8 @@ def build(company_id: str, p: Profile) -> dict:
     key = _key(p, company_id, cards)
     if cached := store.digest(key):
         return cached
-    out = {"risks": {"text": None, "cardIds": [v.card.card_id for v in risks]},
-           "opportunities": {"text": None, "cardIds": [v.card.card_id for v in opps or earlier],
+    out = {"risks": {"text": None, "cards": [_ref(v.card) for v in risks]},
+           "opportunities": {"text": None, "cards": [_ref(v.card) for v in opps or earlier],
                              "fromEarlierWeeks": bool(earlier)},
            "generatedAt": datetime.now(timezone.utc).isoformat(), "model": None}
     if not cards:

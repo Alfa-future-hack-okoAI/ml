@@ -36,7 +36,9 @@ def test_strongest_by_level_then_rank_and_cached(monkeypatch):
             _view(4, "high_risk", "medium", 3), _view(5, "high_risk", "medium", 7)]
     calls = _setup(monkeypatch, week)
     d = digest.build("U", P)
-    assert d["risks"]["cardIds"] == ["c2", "c5", "c4"] and d["opportunities"]["cardIds"] == ["c3"]
+    ids = lambda side: [c["cardId"] for c in d[side]["cards"]]
+    assert ids("risks") == ["c2", "c5", "c4"] and ids("opportunities") == ["c3"]
+    assert d["risks"]["cards"][0]["statusLabel"] == "Высокий риск" and d["risks"]["cards"][1]["statusLabel"] == "Риск"
     assert d["risks"]["text"] == "Дорогой кредит" and not d["opportunities"]["fromEarlierWeeks"]
     assert digest.build("U", P) == d and len(calls) == 1          # тот же набор карточек — без нового вызова
 
@@ -52,19 +54,19 @@ def test_invented_number_is_retried_then_dropped(monkeypatch):
 def test_no_opportunities_this_week_uses_earlier_ones(monkeypatch):
     calls = _setup(monkeypatch, [_view(1, "high_risk", "high", 1)], older=[_view(9, "opportunity", "medium", 2)])
     d = digest.build("U", P)
-    assert d["opportunities"]["cardIds"] == ["c9"] and d["opportunities"]["fromEarlierWeeks"]
+    assert [c["cardId"] for c in d["opportunities"]["cards"]] == ["c9"] and d["opportunities"]["fromEarlierWeeks"]
     assert [c["id"] for c in calls[0]["earlier"]] == ["c9"] and calls[0]["opportunities"] == []
 
 
 def test_no_cards_no_model_call(monkeypatch):
     calls = _setup(monkeypatch, [])
     d = digest.build("U", P)
-    assert not calls and d["risks"]["text"].startswith("За неделю") and d["opportunities"]["cardIds"] == []
+    assert not calls and d["risks"]["text"].startswith("За неделю") and d["opportunities"]["cards"] == []
 
 
 def test_digest_endpoint(monkeypatch):
     from fastapi.testclient import TestClient
     from alfa_ml import api, data
-    monkeypatch.setattr(digest, "build", lambda cid, p: {"risks": {"text": "r", "cardIds": []}, "company": cid})
+    monkeypatch.setattr(digest, "build", lambda cid, p: {"risks": {"text": "r", "cards": []}, "company": cid})
     r = TestClient(api.app).get("/v1/digest", params={"company_id": data.demo_companies()[0], "role": "CFO"})
     assert r.status_code == 200 and r.json()["risks"]["text"] == "r"
