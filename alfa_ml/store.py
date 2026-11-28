@@ -43,7 +43,7 @@ _article_revision = 0
 
 
 def _now():
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(timezone.utc).isoformat(timespec="microseconds")   # одна длина строки: сравнение строк = сравнение времени
 
 
 def clock() -> datetime:
@@ -106,6 +106,12 @@ def add_chat_turn(conv: str, role: str, content: str):
     with _lock:
         _db.execute("insert into chat_turns values (?,?,?,?)", (conv, _now(), role, content))
         _db.commit()
+
+
+def user_turns_since(conv: str, ts: str) -> int:
+    """Сколько сообщений пользователя в разговоре сохранено в момент ts или позже (часы Windows тикают раз в ~15 мс)."""
+    with _lock:
+        return _db.execute("select count(*) from chat_turns where conv=? and role='user' and ts>=?", (conv, ts)).fetchone()[0]
 
 
 def chat_history(conv: str, n: int = 6) -> list[dict]:
@@ -207,6 +213,25 @@ def card(card_id: str) -> Card | None:
     return Card.model_validate_json(row[0]) if row else None
 
 
+def update_card_rules(previous: Card, updated: Card) -> bool:
+    """Сохраняет пересчёт новой версией только если исходная карточка всё ещё актуальна."""
+    with _lock, _db:
+        row = _db.execute("select json from cards where card_id=?", (previous.card_id,)).fetchone()
+        if row is None or Card.model_validate_json(row[0]) != previous:
+            return False
+        updated = updated.model_copy(update={"version": previous.version + 1})
+        written = _db.execute("update cards set status=?, json=? where card_id=? and json=?",
+                              (updated.status, updated.model_dump_json(), previous.card_id, row[0]))
+        if not written.rowcount:
+            return False
+        _db.execute("insert or replace into card_history values (?,?,?,?)",
+                    (previous.card_id, previous.version, row[0], _now()))
+        # The generated text stayed the same. Reuse cached role views and keep the old versions readable.
+        _db.execute("insert or ignore into role_views select card_id, ?, role, json, ts from role_views "
+                    "where card_id=? and version=?", (updated.version, previous.card_id, previous.version))
+        return True
+
+
 def all_cards() -> list[Card]:
     with _lock:
         rows = _db.execute("select json from cards").fetchall()
@@ -297,7 +322,7 @@ def account_profile(profile_id: str, role: str) -> Profile:
         baseline = available.get(current.role)
         if baseline is not None:
             history.append(baseline)
-        editable = ("focus_topics", "muted_templates", "pinned_events", "hidden_events", "block_order", "min_level")
+        editable = ("focus_topics", "muted_topics", "muted_templates", "pinned_events", "hidden_events", "block_order", "min_level")
         edited = set(editable) if baseline is None else {
             field for recent, older in zip(history, history[1:])
             for field in editable if getattr(recent, field) != getattr(older, field)
@@ -399,8 +424,13 @@ def save_draft(draft_id: str, kind: str, status: str, d: dict):
 
 def draft(draft_id: str) -> dict | None:
     with _lock:
-        row = _db.execute("select json, status, kind from drafts where draft_id=?", (draft_id,)).fetchone()
-    return {**json.loads(row[0]), "status": row[1], "kind": row[2], "draft_id": draft_id} if row else None
+        row = _db.execute("select json, status, kind, ts from drafts where draft_id=?", (draft_id,)).fetchone()
+    return {**json.loads(row[0]), "status": row[1], "kind": row[2], "ts": row[3], "draft_id": draft_id} if row else None
+
+
+def draft_body(d: dict) -> dict:
+    """Черновик без полей, которые хранятся колонками таблицы, — для повторного save_draft."""
+    return {k: v for k, v in d.items() if k not in ("status", "kind", "draft_id", "ts")}
 
 
 def pending_draft(profile_id: str) -> dict | None:

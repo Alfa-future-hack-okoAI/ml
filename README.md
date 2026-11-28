@@ -5,7 +5,7 @@
 ```bash
 cp .env.example .env      # вписать LLM_API_KEY; RabbitMQ — из News-Collector-Service
 uv sync && uv run python -X utf8 -m alfa_ml.api     # Swagger: http://localhost:8090/docs
-uv run python -X utf8 -m pytest -q tests             # 101 офлайн-тест, из них 22 атаки (нужны CSV организаторов)
+uv run python -X utf8 -m pytest -q tests             # 102 офлайн-теста, из них 22 атаки (нужны CSV организаторов)
 ```
 
 **Без ключа** (после дедлайна ключ отключают) сервис стартует в режиме replay: карточки, разборы новостей и ответы моделей, полученные вживую, берутся из `snapshot/`, окно ленты считается от самой свежей новости с карточкой. Новые новости разбираются по ключевым словам, новые карточки собираются правилами (`generated_by: rules`: факты и позиция банка — дословные цитаты, последствия не оцениваются), чат отвечает поиском по источникам с пометкой. Готовую карточку модели пересборка без модели не затирает. CSV организаторов нужны в `От организаторов данные для участников/` (или `DATA_DIR`).
@@ -19,8 +19,8 @@ curl "localhost:8090/api/news/feed?companyId=U_26030&period=7d"
 
 ML-сервис — одна из частей «ОкоAI». Он работает в двух сборках.
 
-- **Серверный стенд** на Cloud.ru, [Deployment](https://github.com/Alfa-future-hack-okoAI/Deployment). Образ ML собирает CI этого репозитория после слияния в `main` и выкладывает сам ([ci/DEPLOYMENT.md](ci/DEPLOYMENT.md)). Здесь ML получает события Account и новости через RabbitMQ. Готовые карточки забирает Business-Impact-Service и отдаёт интерфейсу. Swagger ML: <https://api.alfa-future-hack-okoai.ru/api/ml-service/docs>.
-- **Демосборка** [product](https://github.com/Alfa-future-hack-okoAI/product): фронтенд читает ML напрямую через nginx (`/api/news/*`, `/api/ai/chat`). Вход — телефон и пароль демо-пользователя Account-Service. В снимке есть карточки для компаний пользователей `F_15022`, `F_25423`, `F_82640`, `F_46878`, `F_34348`.
+- **Серверный стенд** на Cloud.ru, [Deployment](https://github.com/Alfa-future-hack-okoAI/Deployment). Образ ML собирает CI этого репозитория после слияния в `main` и выкладывает сам ([ci/DEPLOYMENT.md](ci/DEPLOYMENT.md)). Здесь ML получает события Account и новости через RabbitMQ. Готовые карточки забирает Business-Impact-Service и отдаёт интерфейсу; вопросы чата передаёт Insight-Service. Swagger ML: <https://api.alfa-future-hack-okoai.ru/api/ml-service/docs>.
+- **Демосборка** [product](https://github.com/Alfa-future-hack-okoAI/product), ветка `main-final`: фронтенд обращается к Business-Impact-Service и Insight-Service, а не к ML ([как данные доходят до экрана](docs/INTEGRATION.md#как-данные-ml-доходят-до-экрана)). Вход — телефон и пароль демо-пользователя Account-Service. В снимке есть карточки для компаний пользователей `F_15022`, `F_25423`, `F_82640`, `F_46878`, `F_34348`.
 
 Контракты обеих сборок — в [docs/INTEGRATION.md](docs/INTEGRATION.md), общая документация проекта — в [Docs](https://github.com/Alfa-future-hack-okoAI/Docs).
 

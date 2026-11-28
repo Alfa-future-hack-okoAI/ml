@@ -33,4 +33,4 @@ for c in store.all_cards():
             c.version += 1
             store.save_card(c, a.published_at if a else None)
 print(f"карточек {cards}, изменено {changed}: пересказ заменён цитатой {total['quoted']}, "
-      f"убрано без цитаты {total['dropped']}, в гипотезы {total['demoted']}", "(dry-run)" if args.dry_run else "")
+      f"убрано без цитаты {total['dropped']}, в гипотезы {total['demoted']}, позиций банка в гипотезы {total['bank']}", "(dry-run)" if args.dry_run else "")

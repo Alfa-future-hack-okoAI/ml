@@ -291,7 +291,8 @@ def _template_sentence(ch: Channel) -> list[Sentence]:
     vals = ", ".join(f"{k} = {v}" for k, v in ch.inputs.items())
     for i in ch.source_ids:
         if i.startswith("template:"):
-            out.append(Sentence(id=i, kind="template", doc=f"Шаблон {ch.template_id}",
+            t = tpl.load_all().get(ch.template_id)
+            out.append(Sentence(id=i, kind="template", doc=f"Шаблон «{t.title if t else ch.template_id}»",
                                 text=f"Правило «{ch.channel}»: {ch.because}. Условие «{ch.when}» выполнено: {vals}."))
     return out
 
@@ -533,8 +534,9 @@ def quote_as_fact(c: Claim) -> bool:
 
 def fix_unconfirmed_facts(card: Card) -> dict:
     """То же правило для готовой карточки (tools/fix_stored_facts.py): факты с grounded = False — цитатой в «Что
-    произошло», гипотезой в остальных блоках. Меняет card на месте, возвращает счётчики."""
-    n = {"quoted": 0, "dropped": 0, "demoted": 0}
+    произошло», гипотезой в остальных блоках; позиция банка с неподтверждённым пересказом — гипотезой, как в build_card.
+    Меняет card на месте, возвращает счётчики."""
+    n = {"quoted": 0, "dropped": 0, "demoted": 0, "bank": 0}
     for b in ("what_happened", "why_important", "consequences", "actions", "bank_view"):
         kept = []
         for x in getattr(card, b):
@@ -550,6 +552,15 @@ def fix_unconfirmed_facts(card: Card) -> dict:
                     x.kind, x.quote = "hypothesis", None
                     card.hypotheses.append(x)
                     n["demoted"] += 1
+                    continue
+            elif x.kind == "bank" and x.grounded is False:
+                x.quote = None
+                n["bank"] += 1
+                if b == "actions":
+                    x.kind = "ai"
+                else:
+                    x.kind = "hypothesis"
+                    card.hypotheses.append(x)
                     continue
             kept.append(x)
         setattr(card, b, kept)

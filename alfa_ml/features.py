@@ -93,6 +93,11 @@ def load_all() -> list[Feature]:
     return out
 
 
+def visible(keys: set[str]) -> list[Feature]:
+    """Признаки, которые видит компания: командные и свои, без признаков других компаний."""
+    return [f for f in load_all() if not f.scope or keys & set(f.scope)]
+
+
 def names() -> set[str]:
     return {f.name for f in load_all()}
 
@@ -179,6 +184,8 @@ def save(ft: Feature) -> Feature:
         raise ValueError("признак пользователя действует только для его компании: укажите company_id")
     if old and old.author == "team":
         raise ValueError(f"признак «{ft.name}» задан командой; выберите другое имя")
+    if old and old.scope and not set(old.scope) & set(ft.scope):
+        raise ValueError(f"признак «{ft.name}» уже есть у другой компании; выберите другое имя")
     ft = ft.model_copy(update={"version": (old.version + 1) if old else 1})
     hist = config.STATE_DIR / "user_features_history"
     hist.mkdir(exist_ok=True)
@@ -188,6 +195,20 @@ def save(ft: Feature) -> Feature:
     config.write_atomic(path, yaml.safe_dump(items, allow_unicode=True, sort_keys=False))
     load_all.cache_clear()
     return ft
+
+
+def delete(name: str) -> Feature:
+    """Удалить признак пользователя; копия — в state/user_features_history (…@vN.deleted.yaml)."""
+    items = (yaml.safe_load(USER_FILE.read_text(encoding="utf-8")) if USER_FILE.exists() else None) or []
+    old = next((x for x in load_all() if x.name == name), None)
+    if not old or old.author == "team" or not any(x.get("name") == name for x in items):
+        raise ValueError(f"признака «{name}» нет среди признаков пользователей")
+    hist = config.STATE_DIR / "user_features_history"
+    hist.mkdir(exist_ok=True)
+    (hist / f"{name}@v{old.version}.deleted.yaml").write_text(yaml.safe_dump([_dump(old)], allow_unicode=True), encoding="utf-8")
+    config.write_atomic(USER_FILE, yaml.safe_dump([x for x in items if x.get("name") != name], allow_unicode=True, sort_keys=False))
+    load_all.cache_clear()
+    return old
 
 
 def _dump(ft: Feature) -> dict:

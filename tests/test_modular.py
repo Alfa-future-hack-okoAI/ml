@@ -637,6 +637,22 @@ def test_chat_retry_waits_for_running_answer(monkeypatch):
     assert r.status_code == 200 and r.json()["content"] == "ответ" and calls == ["вопрос для повтора"]
 
 
+def test_chat_same_message_after_other_turn_is_new(monkeypatch):
+    """Прогон 28.11: второе «применить» к новому черновику получало ответ на первое, черновик не сохранялся."""
+    from fastapi.testclient import TestClient
+
+    from alfa_ml import api
+
+    calls = []
+    monkeypatch.setattr(api.service, "chat", lambda cid, p, message, *a, **k: calls.append(message) or {"content": message, "trace": []})
+    monkeypatch.setattr(api, "_chat_runs", {})
+    monkeypatch.setattr(api, "_chat_last", {})
+    c, cid = TestClient(api.app), data.demo_companies()[0]
+    for msg in ("применить", "применить", "сделай шаблон", "применить"):
+        assert c.post("/api/ai/chat", json={"companyId": cid, "message": msg}).status_code == 200
+    assert calls == ["применить", "сделай шаблон", "применить"]       # сразу повтор — тот же ответ, после реплики — заново
+
+
 def test_chat_finds_card_of_prepared_news():
     """Вопрос по новости из ленты BI: id новости с дефисами, карточка подготовки — под UUID компании и id без дефисов."""
     from alfa_ml import api

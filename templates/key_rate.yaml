@@ -1,5 +1,5 @@
 id: key_rate
-version: 1
+version: 2
 title: Ключевая ставка и стоимость денег
 description: >
   Решения и сигналы Банка России по ключевой ставке, денежно-кредитной политике, ставкам по кредитам
@@ -13,14 +13,23 @@ table:
 story_key: [rate_new, rate_change_pp, direction]   # одно решение ЦБ: уровень, шаг, направление
 calculations:
   money_stays_expensive: "t.direction in ('up', 'hold') or t.signal == 'tighter'"
+  # v2: риск среднего уровня — только при ужесточении; сохранение ставки — риск низкого уровня. Раньше пауза ЦБ
+  # давала риск среднего уровня каждой компании с любым кредитным продуктом (прогон 28.11: 53 карточки)
+  money_gets_dearer: "t.direction == 'up' or t.signal == 'tighter'"
 rules:
-  - when: "c.has_credit and x.money_stays_expensive"
+  - when: "c.has_credit and x.money_gets_dearer"
     status: high_risk
     level: medium
     channel: Стоимость заёмных средств
+    because: "У компании есть кредитные продукты, а ставка растёт или ЦБ сигналит о жёсткой политике — новые кредиты и плавающие ставки подорожают"
+    uses: [has_credit]
+  - when: "c.has_credit and t.direction == 'hold' and not x.money_gets_dearer"
+    status: high_risk
+    level: low
+    channel: Стоимость заёмных средств
     because: "У компании есть кредитные продукты, а ставка не снижается — обслуживание долга не подешевеет"
     uses: [has_credit]
-  - when: "c.has_leasing and x.money_stays_expensive"
+  - when: "c.has_leasing and x.money_gets_dearer"
     status: high_risk
     level: low
     channel: Стоимость лизинга
@@ -38,7 +47,7 @@ rules:
     channel: Доходность свободных средств
     because: "У компании есть депозиты; высокие ставки сохраняют доходность размещения"
     uses: [has_deposit]
-  - when: "c.okved_section in ('F', 'L') and x.money_stays_expensive"
+  - when: "c.okved_section in ('F', 'L') and x.money_gets_dearer"
     status: high_risk
     level: medium
     channel: Спрос, зависящий от кредита и ипотеки

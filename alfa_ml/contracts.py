@@ -210,6 +210,7 @@ class Profile(BaseModel):
     channel_weights: dict[str, float] = {}   # template_id → множитель
     feedback_weights: dict[str, float] = {}  # template_id → множитель по оценкам пользователя (service.apply_feedback)
     focus_topics: list[str] = []
+    muted_topics: list[str] = []             # слова: новости, где они есть, не показываются (тема без своего шаблона)
     muted_templates: list[str] = []
     pinned_events: list[str] = []
     hidden_events: list[str] = []
