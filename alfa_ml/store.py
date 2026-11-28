@@ -213,6 +213,13 @@ def card(card_id: str) -> Card | None:
     return Card.model_validate_json(row[0]) if row else None
 
 
+def update_card_rules(c: Card):
+    """Статус, уровень и каналы карточки по текущим правилам шаблонов — на месте, без новой версии: тексты не менялись."""
+    with _lock:
+        _db.execute("update cards set status=?, json=? where card_id=?", (c.status, c.model_dump_json(), c.card_id))
+        _db.commit()
+
+
 def all_cards() -> list[Card]:
     with _lock:
         rows = _db.execute("select json from cards").fetchall()

@@ -32,10 +32,21 @@ async def lifespan(app):
         from alfa_ml import consumer
         task = asyncio.create_task(consumer.run())
     reparse = asyncio.create_task(_reparse_loop())
+    refresh = asyncio.create_task(_refresh_statuses())
     yield
+    refresh.cancel()
     reparse.cancel()
     if task:
         task.cancel()
+
+
+async def _refresh_statuses():
+    """При старте: статусы готовых карточек — по текущим правилам шаблонов (service.refresh_rule_status), в фоне."""
+    try:
+        n = await asyncio.to_thread(service.refresh_rule_status)
+        log.info("статусы карточек пересчитаны по правилам шаблонов: изменено %s", n)
+    except Exception:
+        log.exception("пересчёт статусов карточек упал")
 
 
 async def _reparse_loop():

@@ -78,14 +78,58 @@ def test_topic_word_can_be_muted_and_focus_removed(monkeypatch):
     assert service.view(card, p.model_copy(update={"focus_topics": []})) is not None
 
 
-def test_high_risk_card_passes_high_level_filter():
+def test_high_risk_label_and_filter_follow_level():
+    """Прогон 28.11: «Высокий риск» стоял на 56% карточек, в том числе низкого уровня. Метка «Высокий риск» —
+    только при высоком уровне, и фильтр «только высокий» её пропускает, а риск среднего уровня — нет."""
     from alfa_ml.contracts import Card
     p = Profile(profile_id="p", role="CFO", title="x", min_level="high")
     mk = lambda status, level: Card.model_construct(event_id="e", status=status, level=level, score=1.0, channels=[],
                                                    event_table=[], factors=[], what_happened=[], why_important=[],
                                                    consequences=[])
-    assert service.view(mk("high_risk", "medium"), p) is not None
-    assert service.view(mk("opportunity", "medium"), p) is None
+    assert service.view(mk("high_risk", "high"), p) is not None
+    assert service.view(mk("high_risk", "medium"), p) is None
+    assert service.status_label("high_risk", "high") == "Высокий риск"
+    assert service.status_label("high_risk", "medium") == service.status_label("high_risk", "low") == "Риск"
+    assert service.status_label("opportunity", "low") == "Возможность"
+
+
+def test_key_rate_hold_is_low_risk_and_fuel_needs_price_up():
+    """Пауза ЦБ — риск низкого уровня, а не среднего; маржа топливной торговли — только при росте цены и не о СПГ."""
+    from alfa_ml import templates as tpl
+    t = tpl.load_all()
+    ev = lambda tid, company, table: [(r.status, r.level) for r in t[tid].rules
+                                      if tpl.evaluate(r.when, company, table, {k: tpl.evaluate(e, company, table, {}, {})
+                                                                               for k, e in t[tid].calculations.items()}, {})]
+    credit = {"has_credit": True, "has_leasing": True, "has_deposit": False, "okved_section": "G"}
+    assert ev("key_rate", credit, {"direction": "hold", "signal": "neutral"}) == [("high_risk", "low")]
+    assert ("high_risk", "medium") in ev("key_rate", credit, {"direction": "up", "signal": "tighter"})
+    fuel = {"okved_section": "G", "okved_name": "Торговля оптовая топливом", "suppliers": {}}
+    assert ev("commodities", fuel, {"commodity": "нефть", "price_move": "up"}) == [("high_risk", "medium")]
+    assert ev("commodities", fuel, {"commodity": "нефть", "price_move": "unknown"}) == []
+    assert ev("commodities", fuel, {"commodity": "сжиженный газ", "price_move": "up"}) == []
+
+
+def test_old_cards_get_status_of_new_rule_version(monkeypatch):
+    """Готовая карточка на старой версии шаблона получает статус по новой версии, каналы других шаблонов — как были."""
+    from alfa_ml.contracts import Card, Channel
+    old = Channel(template_id="key_rate", channel="Стоимость заёмных средств", status="high_risk", level="high", because="b",
+                  source_ids=["template:key_rate@v1:rule:0"])
+    other = Channel(template_id="fx_trade", channel="Импорт", status="opportunity", level="low", because="b",
+                    source_ids=["template:fx_trade@v2:rule:1"])
+    card = Card.model_construct(card_id="c1", event_id="e", company_id="U", status="high_risk", level="high",
+                                channels=[old, other])
+    fresh = Channel(template_id="key_rate", channel="Стоимость заёмных средств", status="high_risk", level="medium",
+                    because="b", source_ids=["template:key_rate@v2:rule:1"])
+    saved = []
+    monkeypatch.setattr(service.store, "all_cards", lambda: [card])
+    monkeypatch.setattr(service.store, "article", lambda e: object())
+    monkeypatch.setattr(service.data, "context", lambda cid: ({}, None, []))
+    monkeypatch.setattr(service.pl, "with_user_templates", lambda a, c: a)
+    monkeypatch.setattr(service.pl, "channels", lambda a, cid, c: [fresh])
+    monkeypatch.setattr(service.store, "update_card_rules", saved.append)
+    assert service.refresh_rule_status() == 1
+    [c] = saved
+    assert (c.status, c.level) == ("high_risk", "medium") and [ch.template_id for ch in c.channels] == ["fx_trade", "key_rate"]
 
 
 def test_question_without_card_gets_cards_on_its_topic(monkeypatch):

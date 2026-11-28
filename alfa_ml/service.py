@@ -26,10 +26,9 @@ LEVELS = {"low": 1, "medium": 2, "high": 3}
 
 
 def shown_level(status: str, level: str) -> int:
-    """Уровень для фильтра «показывать от уровня»: карточка с меткой «Высокий риск» проходит фильтр «только высокий»,
-    какой бы ни был уровень. Иначе пользователь просит «только важное» и теряет карточки с самой тревожной меткой
-    (прогон 28.11: высокий риск среднего уровня скрывался)."""
-    return LEVELS["high"] if status == "high_risk" else LEVELS.get(level, 1)
+    """Уровень для фильтра «показывать от уровня» — уровень карточки. Метка «Высокий риск» теперь только у риска
+    высокого уровня (status_label), поэтому фильтр «только высокий» и метка больше не расходятся."""
+    return LEVELS.get(level, 1)
 BUDGET_RUB = config.BUDGET_RUB
 
 
@@ -600,7 +599,7 @@ def highlight(v: ProfileView, p: Profile | None = None, position: int | None = N
     all_ids = sorted({i for blk in (c.what_happened, c.why_important, c.consequences, c.actions, c.bank_view, c.hypotheses)
                       for x in blk for i in x.source_ids})
     return {
-        "id": c.card_id, "version": c.version, "relatedFeedItemId": c.event_id, "status": c.status, "level": c.level,
+        "id": c.card_id, "version": c.version, "relatedFeedItemId": c.event_id, "status": c.status, "level": c.level, "statusLabel": status_label(c.status, c.level),
         "rank": points(v.rank), "rankRaw": v.rank, "position": position,
         "publishedAt": next((s.published_at.isoformat() for s in c.sources.values() if s.kind == "news" and s.published_at), None),
         "whatHappened": c.what_happened[0].text if c.what_happened else "",
@@ -719,8 +718,57 @@ def regenerate(company_id: str, p: Profile, period: str = "24h", max_news: int =
     return summary(company_id, p, period)
 
 
+_RULE_VERSION = re.compile(r"^template:([^@]+)@v(\d+):rule:")
+
+
+def _channel_template_version(ch) -> tuple[str, int] | None:
+    for i in ch.source_ids:
+        if m := _RULE_VERSION.match(i):
+            return m.group(1), int(m.group(2))
+    return None
+
+
+def refresh_rule_status() -> int:
+    """Готовые карточки — по новой версии правил шаблонов, без модели: каналы шаблона, версия которого сменилась,
+    пересчитываются, остальные остаются как были; статус и уровень — по сильнейшему каналу, как в build_card.
+    Карточки переиспользуются по версии контекста компании, поэтому правка правил иначе дошла бы только до новых
+    карточек (прогон 28.11: суженные правила «Высокого риска»). Возвращает число изменённых карточек."""
+    known, companies, changed = tpl.load_all(), {}, 0
+    for c in store.all_cards():
+        stale = {tv[0] for ch in c.channels if (tv := _channel_template_version(ch))
+                 and tv[0] in known and known[tv[0]].version != tv[1]}
+        if not stale:
+            continue
+        try:
+            a = store.article(c.event_id)
+            if not a:
+                continue
+            if c.company_id not in companies:
+                companies[c.company_id] = data.context(c.company_id)[0]
+            company = companies[c.company_id]
+            fresh = pl.channels(pl.with_user_templates(a, company), c.company_id, company)
+        except Exception:
+            log.exception("статус карточки %s не пересчитан", c.card_id)
+            continue
+        chans = [ch for ch in c.channels if ch.template_id not in stale] + [ch for ch in fresh if ch.template_id in stale]
+        top = max(chans, key=lambda ch: LEVELS[ch.level], default=None)
+        status, level = (top.status, top.level) if top else ("unaccounted", "low")
+        store.update_card_rules(c.model_copy(update={"status": status, "level": level, "channels": chans}))
+        changed += 1
+    return changed
+
+
 STATUS_LABELS = {"high_risk": "Высокий риск", "opportunity": "Возможность", "unaccounted": "Не учтено",
                  "not_analyzed": "Не анализировалась"}
+
+
+def status_label(status: str, level: str | None) -> str:
+    """Метка для человека. Статус high_risk ставится любым правилом-риском, и «Высокий риск» стоял на 56% карточек,
+    в том числе низкого уровня и рядом с «прямого влияния нет» (прогон 28.11). «Высокий риск» — только при высоком
+    уровне, иначе «Риск». Само значение status не меняется: его список закреплён в контракте ML → BI."""
+    if status == "high_risk" and level != "high":
+        return "Риск"
+    return STATUS_LABELS.get(status, status)
 
 
 def feed(company_id: str, p: Profile, period: str = "24h", scope: str = "company", status: str = "all",
@@ -751,7 +799,7 @@ def feed(company_id: str, p: Profile, period: str = "24h", scope: str = "company
         out.append({"id": a.event_id, "type": "news", "title": a.title, "source": a.source, "sourceLogo": None,
                     "imageUrl": None, "url": a.url,
                     "publishedAt": a.published_at.isoformat() if a.published_at else None,
-                    "status": st, "statusLabel": STATUS_LABELS[st],
+                    "status": st, "statusLabel": status_label(st, c.level if c else None), "level": c.level if c else None,
                     "rank": points(v.rank) if v else None, "rankRaw": v.rank if v else 0.0,
                     "matchScore": round(score, 3), "cardId": c.card_id if c else None,
                     "hiddenByProfile": bool(c and not v), "pinned": a.event_id in p.pinned_events,
@@ -804,8 +852,8 @@ def company_view(company_id: str) -> dict:
 
 # ── операции изменения: профиль показа (закрытый список) ────────────────────
 MIN_LEVEL_TEXT = {"low": "показываются все карточки",
-                  "medium": "показываются карточки среднего и высокого уровня и все с высоким риском",
-                  "high": "показываются только карточки высокого уровня и с высоким риском"}
+                  "medium": "показываются карточки среднего и высокого уровня",
+                  "high": "показываются только карточки высокого уровня, в том числе с высоким риском"}
 _EVENT_OP_TEXT = {"pin": "новость закреплена", "hide": "новость скрыта", "unpin": "новость откреплена",
                   "unhide": "новость возвращена в ленту"}
 
@@ -1143,7 +1191,7 @@ def changes_text(ch: dict) -> str:
         if not sl:
             return None
         st, level = sl.split("/")
-        return f"{STATUS_LABELS.get(st, st).lower()}, уровень {lv.get(level, level)}"
+        return f"{status_label(st, level).lower()}, уровень {lv.get(level, level)}"
     parts = []
     if st := ch.get("status"):
         parts.append(f"оценка: {ru(st['was'])} → {ru(st['now'])}")
@@ -1189,10 +1237,10 @@ def draft_text(d: dict) -> str:
     if not pv:
         return "черновик готов — ответьте «применить», чтобы сохранить, или «отмена»"
     head = "изменённый шаблон" if d.get("edit_of") else "черновик шаблона"
-    lines = [f"{head} «{pv['title']}» готов. Когда срабатывает: {pv['description'].strip()}"]
+    lines = [f"{head} «{pv['title']}». Когда срабатывает: {pv['description'].strip()}"]
     lv = {"low": "низкий", "medium": "средний", "high": "высокий"}
     for r in pv.get("rules", []):
-        lines.append(f"— {STATUS_LABELS.get(r['status'], r['status']).lower()} ({lv.get(r['level'], r['level'])} уровень), "
+        lines.append(f"— {status_label(r['status'], r['level']).lower()} ({lv.get(r['level'], r['level'])} уровень), "
                      f"«{r['channel']}»: {r['because']}")
     lines.append("Ответьте «применить», чтобы сохранить, или «отмена»")
     return "\n".join(lines)

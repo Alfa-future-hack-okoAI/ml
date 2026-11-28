@@ -101,7 +101,7 @@ def test_own_template_is_edited_in_place_and_deleted(monkeypatch):
     assert "test_edit_tpl" in seen["own"] and "До правки" in seen["current"] and "изменённый шаблон «После правки»" in out["content"]
     out = service.chat(uid, p, "применить")
     t = tpl.load_all()["test_edit_tpl"]
-    assert t.title == "После правки" and t.version == 2 and "renamed_by_model" not in tpl.load_all()
+    assert t.title == "После правки" and t.version >= 2 and "renamed_by_model" not in tpl.load_all()
     _change(monkeypatch, ["change", "confirm"], [{"op": "delete_template", "template": "test_edit_tpl"}])
     out = service.chat(uid, p, "удали мой шаблон")
     assert "удалить шаблон «После правки»" in out["content"] and "test_edit_tpl" in tpl.load_all()

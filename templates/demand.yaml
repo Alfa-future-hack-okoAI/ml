@@ -1,5 +1,5 @@
 id: demand
-version: 2
+version: 3
 title: Потребительский и инвестиционный спрос, инфляция
 description: >
   Инфляция, потребление, розничные продажи, доходы населения, рынок труда, зарплаты, рост или
@@ -24,12 +24,8 @@ rules:
     channel: Выручка от продаж
     because: "Рост спроса поддерживает продажи торговли и услуг"
     uses: [okved_section]
-  - when: "c.has_payroll and t.inflation_move == 'up'"
-    status: high_risk
-    level: low
-    channel: Фонд оплаты труда
-    because: "У компании зарплатный проект; ускорение инфляции давит на зарплаты"
-    uses: [has_payroll]
+  # v3: правило «зарплатный проект + инфляция → риск» удалено: зарплатный проект есть почти у всех, и риск
+  # ставился любой компании на любой новости об инфляции (прогон 28.11)
   - when: "c.buyer_concentration and t.demand_move == 'down'"
     status: high_risk
     level: medium
