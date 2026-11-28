@@ -729,14 +729,15 @@ def _channel_template_version(ch) -> tuple[str, int] | None:
 
 
 def refresh_rule_status() -> int:
-    """Готовые карточки — по новой версии правил шаблонов, без модели: каналы шаблона, версия которого сменилась,
+    """Готовые карточки — по новой версии командных правил, без модели: каналы шаблона, версия которого сменилась,
     пересчитываются, остальные остаются как были; статус и уровень — по сильнейшему каналу, как в build_card.
     Карточки переиспользуются по версии контекста компании, поэтому правка правил иначе дошла бы только до новых
     карточек (прогон 28.11: суженные правила «Высокого риска»). Возвращает число изменённых карточек."""
-    known, companies, changed = tpl.load_all(), {}, 0
+    known = {template.id: template.version for template in tpl.team_templates()}
+    companies, changed = {}, 0
     for c in store.all_cards():
         stale = {tv[0] for ch in c.channels if (tv := _channel_template_version(ch))
-                 and tv[0] in known and known[tv[0]].version != tv[1]}
+                 and tv[0] in known and known[tv[0]] > tv[1]}
         if not stale:
             continue
         try:
@@ -744,17 +745,28 @@ def refresh_rule_status() -> int:
             if not a:
                 continue
             if c.company_id not in companies:
-                companies[c.company_id] = data.context(c.company_id)[0]
-            company = companies[c.company_id]
-            fresh = pl.channels(pl.with_user_templates(a, company), c.company_id, company)
+                companies[c.company_id] = data.context(c.company_id)[:2]
+            company, company_sources = companies[c.company_id]
+            fresh = pl.channels(a, c.company_id, company)
         except Exception:
             log.exception("статус карточки %s не пересчитан", c.card_id)
             continue
-        chans = [ch for ch in c.channels if ch.template_id not in stale] + [ch for ch in fresh if ch.template_id in stale]
+        updated_channels = [ch for ch in fresh if ch.template_id in stale]
+        required_sources = {i for ch in updated_channels for i in ch.source_ids}
+        missing = required_sources - c.sources.keys()
+        available = {**company_sources, **{s.id: s for s in a.sentences}}
+        for ch in updated_channels:
+            available.update({s.id: s for s in pl._template_sentence(ch)})
+        if missing - available.keys():
+            log.warning("статус карточки %s не пересчитан: нет источников новых правил", c.card_id)
+            continue
+        sources = {**c.sources, **{i: available[i] for i in missing}}
+        chans = [ch for ch in c.channels if ch.template_id not in stale] + updated_channels
         top = max(chans, key=lambda ch: LEVELS[ch.level], default=None)
         status, level = (top.status, top.level) if top else ("unaccounted", "low")
-        store.update_card_rules(c.model_copy(update={"status": status, "level": level, "channels": chans}))
-        changed += 1
+        updated = c.model_copy(update={"status": status, "level": level, "channels": chans, "sources": sources})
+        if store.update_card_rules(c, updated):
+            changed += 1
     return changed
 
 

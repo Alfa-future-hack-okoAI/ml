@@ -213,11 +213,23 @@ def card(card_id: str) -> Card | None:
     return Card.model_validate_json(row[0]) if row else None
 
 
-def update_card_rules(c: Card):
-    """Статус, уровень и каналы карточки по текущим правилам шаблонов — на месте, без новой версии: тексты не менялись."""
-    with _lock:
-        _db.execute("update cards set status=?, json=? where card_id=?", (c.status, c.model_dump_json(), c.card_id))
-        _db.commit()
+def update_card_rules(previous: Card, updated: Card) -> bool:
+    """Сохраняет пересчёт новой версией только если исходная карточка всё ещё актуальна."""
+    with _lock, _db:
+        row = _db.execute("select json from cards where card_id=?", (previous.card_id,)).fetchone()
+        if row is None or Card.model_validate_json(row[0]) != previous:
+            return False
+        updated = updated.model_copy(update={"version": previous.version + 1})
+        written = _db.execute("update cards set status=?, json=? where card_id=? and json=?",
+                              (updated.status, updated.model_dump_json(), previous.card_id, row[0]))
+        if not written.rowcount:
+            return False
+        _db.execute("insert or replace into card_history values (?,?,?,?)",
+                    (previous.card_id, previous.version, row[0], _now()))
+        # The generated text stayed the same. Reuse cached role views and keep the old versions readable.
+        _db.execute("insert or ignore into role_views select card_id, ?, role, json, ts from role_views "
+                    "where card_id=? and version=?", (updated.version, previous.card_id, previous.version))
+        return True
 
 
 def all_cards() -> list[Card]:

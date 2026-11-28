@@ -109,27 +109,50 @@ def test_key_rate_hold_is_low_risk_and_fuel_needs_price_up():
     assert ev("commodities", fuel, {"commodity": "сжиженный газ", "price_move": "up"}) == []
 
 
-def test_old_cards_get_status_of_new_rule_version(monkeypatch):
-    """Готовая карточка на старой версии шаблона получает статус по новой версии, каналы других шаблонов — как были."""
+def _old_rule_card(card_id):
+    from datetime import datetime, timezone
     from alfa_ml.contracts import Card, Channel
     old = Channel(template_id="key_rate", channel="Стоимость заёмных средств", status="high_risk", level="high", because="b",
                   source_ids=["template:key_rate@v1:rule:0"])
     other = Channel(template_id="fx_trade", channel="Импорт", status="opportunity", level="low", because="b",
                     source_ids=["template:fx_trade@v2:rule:1"])
-    card = Card.model_construct(card_id="c1", event_id="e", company_id="U", status="high_risk", level="high",
-                                channels=[old, other])
+    channels = [old, other]
+    return Card(card_id=card_id, event_id=card_id, company_id="U", status="high_risk", level="high", score=1,
+                what_happened=[], why_important=[], consequences=[], actions=[], bank_view=[], factors=[], trace=[],
+                channels=channels, sources={s.id: s for ch in channels for s in pipeline._template_sentence(ch)},
+                disclaimer="", created_at=datetime.now(timezone.utc))
+
+
+def test_old_cards_get_status_of_new_rule_version(monkeypatch):
+    from types import SimpleNamespace
+    from alfa_ml.contracts import Channel
+
+    card = _old_rule_card("migration-status")
+    service.store.save_card(card, card.created_at)
+    service.store.save_role_view(card.card_id, card.version, "CEO", {"forYou": []})
     fresh = Channel(template_id="key_rate", channel="Стоимость заёмных средств", status="high_risk", level="medium",
                     because="b", source_ids=["template:key_rate@v2:rule:1"])
-    saved = []
-    monkeypatch.setattr(service.store, "all_cards", lambda: [card])
-    monkeypatch.setattr(service.store, "article", lambda e: object())
-    monkeypatch.setattr(service.data, "context", lambda cid: ({}, None, []))
-    monkeypatch.setattr(service.pl, "with_user_templates", lambda a, c: a)
+    monkeypatch.setattr(service.store, "all_cards", lambda: [service.store.card(card.card_id)])
+    monkeypatch.setattr(service.store, "article", lambda e: SimpleNamespace(sentences=[]))
+    monkeypatch.setattr(service.data, "context", lambda cid: ({}, {}, []))
     monkeypatch.setattr(service.pl, "channels", lambda a, cid, c: [fresh])
-    monkeypatch.setattr(service.store, "update_card_rules", saved.append)
     assert service.refresh_rule_status() == 1
-    [c] = saved
+    c = service.store.card(card.card_id)
     assert (c.status, c.level) == ("high_risk", "medium") and [ch.template_id for ch in c.channels] == ["fx_trade", "key_rate"]
+    assert set(c.sources) == card.sources.keys() | set(fresh.source_ids)
+    assert c.version == card.version + 1
+    assert service.store.card_history(card.card_id) == [card]
+    assert service.store.role_view(card.card_id, c.version, "CEO") == {"forYou": []}
+    assert service.refresh_rule_status() == 0
+
+
+def test_rule_migration_does_not_overwrite_a_rebuilt_card():
+    card = _old_rule_card("migration-conflict")
+    service.store.save_card(card, card.created_at)
+    rebuilt = card.model_copy(update={"version": card.version + 1, "instruction": "новое уточнение"})
+    service.store.save_card(rebuilt, card.created_at)
+    assert not service.store.update_card_rules(card, card.model_copy(update={"level": "medium"}))
+    assert service.store.card(card.card_id) == rebuilt
 
 
 def test_question_without_card_gets_cards_on_its_topic(monkeypatch):
