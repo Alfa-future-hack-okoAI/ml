@@ -932,7 +932,9 @@ def _apply_ops(p: Profile, ops: list[dict], skipped: list[str], company_id: str 
             q.muted_topics.append(topic); done.append(f"новости, где упоминается «{topic}», скрыты из ленты")
         elif kind == "unmute_topic" and op.get("topic"):
             topic = str(op["topic"]).strip().lower()
-            hit = [x for x in q.muted_topics if x.lower() == topic]
+            # «верни криптовалюту» при скрытом «крипт» — то же слово в другой форме
+            hit = [x for x in q.muted_topics if x.lower() == topic or (min(len(x), len(topic)) >= 4
+                                                                       and (x.lower() in topic or topic in x.lower()))]
             if not hit:
                 skipped.append(f"новости про «{op['topic']}» не были скрыты")
                 continue
