@@ -86,3 +86,21 @@ def test_high_risk_card_passes_high_level_filter():
                                                    consequences=[])
     assert service.view(mk("high_risk", "medium"), p) is not None
     assert service.view(mk("opportunity", "medium"), p) is None
+
+
+def test_question_without_card_gets_cards_on_its_topic(monkeypatch):
+    from alfa_ml.contracts import Card, Claim
+    mk = lambda i, text: Card.model_construct(card_id=i, what_happened=[Claim.model_construct(text=text)], why_important=[],
+                                              consequences=[], actions=[], channels=[], sources={})
+    cards = [mk("rate", "ЦБ сохранил ключевую ставку"), mk("fx", "Рубль укрепился к доллару"),
+             mk("oil", "Нефть подешевела"), mk("tax", "Госдума приняла поправки в Налоговый кодекс: НДС вырастет")]
+    monkeypatch.setattr(service.store, "cards", lambda company_id, hours: cards)
+    got = [c.card_id for c in service.cards_for_question("u", "Что с налоговыми поправками?")]
+    assert got[0] == "tax" and got[1:] == ["rate", "fx"]
+
+
+def test_chat_answer_prompt_knows_today():
+    p = pipeline.prompts()["chat_answer"]
+    text = pipeline._env.from_string(p["user"]).render(message="что на этой неделе?", sources=[], history=None,
+                                                         selected_news=None, today=service.today_text())
+    assert f"СЕГОДНЯ: {service.today_text()}" in text

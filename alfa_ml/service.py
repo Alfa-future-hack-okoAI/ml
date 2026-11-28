@@ -1452,6 +1452,38 @@ def _article_sources(article: ProcessedArticle) -> list[Sentence]:
                      text=article.summary or article.title, url=article.url, published_at=article.published_at)]
 
 
+def today_text() -> str:
+    """СЕГОДНЯ для промптов: AS_OF, если задан, иначе текущая дата (как в roles.build)."""
+    return (datetime.fromisoformat(config.AS_OF) if config.AS_OF else datetime.now(timezone.utc)).strftime("%d.%m.%Y")
+
+
+def _card_text(c: Card) -> str:
+    known = tpl.load_all()
+    parts = [x.text for blk in (c.what_happened, c.why_important, c.consequences, c.actions) for x in blk]
+    parts += [f"{known[ch.template_id].title if ch.template_id in known else ''} {ch.channel} {ch.because}" for ch in c.channels]
+    parts += [s.text for s in c.sources.values() if s.kind == "news"]
+    return " ".join(parts)
+
+
+QUESTION_CARDS, TOP_CARDS = 3, 2
+
+
+def cards_for_question(company_id: str, message: str, hours: int = 720) -> list[Card]:
+    """Карточки для вопроса без открытой карточки: до трёх, подходящих по словам вопроса (BM25 по основам слов),
+    и две самые сильные по score — общий фон. Раньше брались только три сильнейшие, и вопрос про налоги шёл
+    без карточки про налоги (прогон 28.11)."""
+    cards = store.cards(company_id, hours)
+    if not cards:
+        return []
+    from rank_bm25 import BM25Okapi
+    q = sources.terms(message)
+    scores = BM25Okapi([sources.terms(_card_text(c)) or ["_"] for c in cards]).get_scores(q) if q else [0] * len(cards)
+    hits = [cards[i] for i in sorted(range(len(cards)), key=lambda i: -scores[i]) if scores[i] > 0][:QUESTION_CARDS]
+    taken = {c.card_id for c in hits}
+    rest = [c for c in cards if c.card_id not in taken][:TOP_CARDS]   # store.cards уже по score
+    return hits + rest
+
+
 def answer(company_id: str, message: str, card_id: str | None, trace: list, *, deadline: float | None = None,
            history: list | None = None, article: ProcessedArticle | None = None) -> dict:
     """Вопрос: источники карточки или выбранной публикации, профиль и аналитика банка."""
@@ -1460,7 +1492,7 @@ def answer(company_id: str, message: str, card_id: str | None, trace: list, *, d
     if card_id and (c := store.card(card_id)):
         srcs.update(c.sources)
     elif not article:
-        for c in store.cards(company_id, 168)[:3]:
+        for c in cards_for_question(company_id, message):
             srcs.update(c.sources)
     srcs.update(data.context(company_id)[1])
     srcs.update({s.id: s for s in sources.search_alfa(message, k=5)})
@@ -1471,7 +1503,7 @@ def answer(company_id: str, message: str, card_id: str | None, trace: list, *, d
     short = al.wrap(selected + other)
     try:
         ans, meta = pl.ask("chat_answer", message=message, sources=short, history=history, deadline=deadline,
-                           selected_news=article.title if article else None)
+                           selected_news=article.title if article else None, today=today_text())
     except llm.LLMError as e:
         return answer_without_llm(company_id, message, card_id, trace, e, article=article)
     claims = []
