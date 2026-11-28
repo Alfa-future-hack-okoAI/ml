@@ -7,7 +7,7 @@
 """
 import re
 from collections import Counter
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import NamedTuple
 
 from alfa_ml import templates as tpl
@@ -17,6 +17,11 @@ STORY_WINDOW_H = 24   # 72 ч склеивали утренние биржевы
 MIN_WORDS = 0.12      # коэффициент Жаккара по основам слов: страховка от совпадения таблиц у разных событий
 TEXT_ONLY = 0.6       # для шаблонов без story_key
 SAME_TEXT = 0.85      # почти дословная перепечатка — одно событие при любом шаблоне таблицы
+# Неполная таблица: одно ключевое поле не извлечено («Банк России обновил прогноз» — без уровня ставки). Раньше такая
+# новость не склеивалась ни с чем, и одно заседание ЦБ 23.10 давало несколько «событий» важности 5 (held-out 29.11).
+# Теперь — одно событие, если извлечённые поля не противоречат, есть общий участник, общих слов не меньше MIN_WORDS
+# и публикации не дальше PARTIAL_WINDOW_H (сводки рынка соседних дней — разные события).
+PARTIAL_WINDOW_H = 12
 RARE_SHARE = 0.01     # «редкое» слово — встречается не больше чем в 1% новостей корпуса (и не больше чем в двух при малом)
 _AGENCIES = {"interfax.ru", "интерфакс", "тасс", "риа новости", "рбк", "reuters", "bloomberg"}   # источник, а не участник
 _STOP = set("и в во на по с со к ко о об от до из за для не что как это его ее их при а но или же ли то бы".split())
@@ -34,6 +39,18 @@ def _norm(v):
     if isinstance(v, (int, float)) and not isinstance(v, bool):
         return round(float(v), 2)
     return str(v).strip().lower()
+
+
+def partial_key(a: ProcessedArticle) -> tuple | None:
+    """Ключевые поля главного шаблона как есть, с None на месте неизвлечённых; None — у шаблона нет story_key."""
+    if not a.templates:
+        return None
+    hit = max(a.templates, key=lambda h: h.confidence)
+    t = tpl.load_all().get(hit.template_id)
+    if not t or not t.story_key:
+        return None
+    table = {v.name: _norm(v.value) for v in hit.table}
+    return tuple(table.get(k) for k in t.story_key)
 
 
 def signature(a: ProcessedArticle) -> tuple[str, tuple | None] | None:
@@ -54,11 +71,14 @@ class _StoryTerms(NamedTuple):
     words: set[str]
     entities: set[str]
     modality: str
+    partial: tuple | None
+    at: datetime | None
 
 
 def _terms(article: ProcessedArticle) -> _StoryTerms:
     return _StoryTerms(signature(article), _words(article),
-                       {e.strip().lower() for e in article.entities} - _AGENCIES, article.modality)
+                       {e.strip().lower() for e in article.entities} - _AGENCIES, article.modality, partial_key(article),
+                       article.published_at)
 
 
 def _compare(a: _StoryTerms, b: _StoryTerms, df: Counter | None) -> str | None:
@@ -83,6 +103,13 @@ def _compare(a: _StoryTerms, b: _StoryTerms, df: Counter | None) -> str | None:
             if rare:
                 return f"шаблон {sa[0]}, текст совпадает на {j:.0%}, общее редкое: {', '.join(sorted(rare)[:3])}"
         return None
+    if ((sa[1] == () or sb[1] == ()) and a.partial and b.partial and ea & eb and j >= MIN_WORDS
+            and a.at and b.at and abs(a.at - b.at) <= timedelta(hours=PARTIAL_WINDOW_H)
+            and all(x is None or y is None or x == y for x, y in zip(a.partial, b.partial))):
+        filled = [f"{k}={x if x is not None else y}" for k, x, y in zip(tpl.load_all()[sa[0]].story_key, a.partial, b.partial)
+                  if (x if x is not None else y) is not None]
+        return (f"шаблон {sa[0]}: таблица неполная, извлечённое не противоречит ({', '.join(filled) or 'полей нет'}); "
+                f"общий участник {sorted(ea & eb)[0]}; общих слов {j:.0%}")
     if sa[1] and sa[1] == sb[1] and j >= MIN_WORDS:
         keys = tpl.load_all()[sa[0]].story_key
         return f"шаблон {sa[0]}: " + ", ".join(f"{k}={v}" for k, v in zip(keys, sa[1])) + f"; общих слов {j:.0%}"

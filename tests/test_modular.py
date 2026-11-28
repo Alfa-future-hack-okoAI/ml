@@ -330,6 +330,22 @@ def test_stories_merge_same_event_by_template_table_not_by_topic():
     assert g["g"]["story_id"] == "f" and "почти тот же текст" in g["g"]["why"]
 
 
+def test_stories_merge_retelling_with_incomplete_table():
+    """Пересказ решения ЦБ без уровня ставки — то же событие, если извлечённое не противоречит и публикации рядом."""
+    from alfa_ml import stories
+    rate = {"rate_new": 16.5, "rate_change_pp": -0.5, "direction": "down"}
+    arts = [
+        _art("a", "Банк России снизил ключевую ставку до 16,5% годовых", 0, "key_rate", rate),
+        _art("b", "Банк России снизил ключевую ставку и обновил прогноз", 3, "key_rate", {**rate, "rate_new": None}),
+        _art("c", "Банк России повысил ключевую ставку и обновил прогноз", 3, "key_rate",
+             {**rate, "rate_new": None, "direction": "up"}),                                     # противоречит
+        _art("d", "Банк России снизил ключевую ставку: обзор недели", 20, "key_rate", {**rate, "rate_new": None}),  # > 12 ч
+    ]
+    g = stories.group(arts)
+    assert g["b"]["story_id"] == "a" and "таблица неполная" in g["b"]["why"]
+    assert "c" not in g and "d" not in g
+
+
 def test_feedback_counts_in_quality_report():
     from fastapi.testclient import TestClient
 
