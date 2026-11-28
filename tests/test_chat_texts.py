@@ -104,3 +104,20 @@ def test_chat_answer_prompt_knows_today():
     text = pipeline._env.from_string(p["user"]).render(message="что на этой неделе?", sources=[], history=None,
                                                          selected_news=None, today=service.today_text())
     assert f"СЕГОДНЯ: {service.today_text()}" in text
+
+
+def test_role_view_keeps_hypothesis_mark():
+    from alfa_ml import roles
+    from alfa_ml.contracts import Card, Claim, Sentence
+    s = lambda i: Sentence(id=i, kind="news", doc="n", text="t")
+    card = Card.model_construct(what_happened=[Claim(text="факт", kind="fact", source_ids=["n1"])], why_important=[],
+                                consequences=[], actions=[], bank_view=[],
+                                hypotheses=[Claim(text="может вырасти спрос", kind="hypothesis", source_ids=["n2"])],
+                                sources={"n1": s("n1"), "n2": s("n2")})
+    out = roles._clean([{"text": "Спрос на ваши услуги вырастет", "source_ids": ["n2"]},
+                        {"text": "Ставка по долгу не снизится", "source_ids": ["n1"]},
+                        {"text": "Выручка может вырасти", "kind": "hypothesis", "source_ids": ["n1"]}], card, set())
+    assert [c.kind for c in out] == ["hypothesis", "ai"]          # не больше двух, как и раньше
+    assert out[0].text == "Гипотеза: спрос на ваши услуги вырастет"
+    hedged = roles._clean([{"text": "Спрос может вырасти", "source_ids": ["n2"]}], card, set())
+    assert hedged[0].kind == "hypothesis" and hedged[0].text == "Спрос может вырасти"

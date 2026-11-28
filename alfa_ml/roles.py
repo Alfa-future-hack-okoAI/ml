@@ -31,12 +31,32 @@ def _allowed_numbers(card: Card) -> set[str]:
     return _numbers(text)
 
 
+def _hypothesis_only_sources(card: Card) -> set[str]:
+    """Источники, на которые в карточке опираются только гипотезы: вывод из них — тоже гипотеза."""
+    hyp = {i for b in BLOCKS for x in getattr(card, b) if x.kind == "hypothesis" for i in x.source_ids}
+    other = {i for b in BLOCKS for x in getattr(card, b) if x.kind != "hypothesis" for i in x.source_ids}
+    return hyp - other
+
+
+HYPOTHESIS_MARK = "Гипотеза: "
+HEDGE = re.compile(r"\b(может|могут|возможно|если|вероятно|не исключено|предполож\w*|гипотез\w*)\b", re.I)
+
+
 def _clean(items: list, card: Card, allowed: set[str]) -> list[Claim]:
+    """Утверждения роли: свои источники, без выдуманных чисел. Гипотеза остаётся гипотезой — по слову модели или
+    потому, что опирается только на гипотезы карточки. Карточка на фронте показывает значок по kind, а дайджест —
+    только текст: если в тексте нет слов допущения («может», «если»…), спереди ставится «Гипотеза:»."""
     out = []
+    hyp_only = _hypothesis_only_sources(card)
     for it in items or []:
         try:
-            c = Claim(text=str(it["text"]).strip(), kind="ai", source_ids=[i for i in it.get("source_ids", []) if i in card.sources])
-        except (KeyError, TypeError, ValueError):
+            ids = [i for i in it.get("source_ids", []) if i in card.sources]
+            hyp = it.get("kind") == "hypothesis" or bool(ids and set(ids) <= hyp_only)
+            text = str(it["text"]).strip()
+            if hyp and not HEDGE.search(text):
+                text = HYPOTHESIS_MARK + text[:1].lower() + text[1:]
+            c = Claim(text=text, kind="hypothesis" if hyp else "ai", source_ids=ids)
+        except (KeyError, TypeError, ValueError, AttributeError):
             continue
         # число, которого нет ни в карточке, ни в её источниках, — выдумано: такое утверждение не показываем
         if c.text and c.source_ids and _numbers(c.text) <= allowed:
