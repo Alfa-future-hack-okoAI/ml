@@ -9,6 +9,7 @@
 import logging
 import re
 import threading
+import time
 from datetime import datetime, timezone
 
 from alfa_ml import config, llm, store
@@ -20,6 +21,8 @@ BLOCKS = ("what_happened", "why_important", "consequences", "actions", "bank_vie
 _NUM = re.compile(r"\d+(?:[.,]\d+)?")
 _busy: set[tuple] = set()
 _busy_lock = threading.Lock()
+BRIEF_VERSION = 2
+BRIEF_RETRY_SECONDS = 300
 
 
 def _numbers(text: str) -> set[str]:
@@ -79,9 +82,7 @@ def build(card: Card, p: Profile) -> dict | None:
             "actions": [c.model_dump() for c in _clean(out.get("actions"), card, allowed)], "model": meta.get("model")}
     if not view["forYou"]:
         return None
-    view["brief"] = brief(card, view, allowed, today)
-    store.save_role_view(card.card_id, card.version, p.role, view)
-    return view
+    return add_brief(card, p, view)
 
 
 def _today() -> str:
@@ -89,9 +90,22 @@ def _today() -> str:
 
 
 def add_brief(card: Card, p: Profile, view: dict) -> dict:
-    """Надстройка построена до появления плашки (нет ключа brief) — досчитать плашку и сохранить.
-    Ключ ставится и при неудаче (None), чтобы не повторять вызов на каждой загрузке."""
-    view = {**view, "brief": brief(card, view, _allowed_numbers(card), _today())}
+    """Досчитать плашку, сохранив прежний текст при отказе модели.
+
+    Срок следующей попытки хранится вместе с надстройкой, чтобы перезапуск
+    процесса или повторная загрузка сводки не обходили паузу между попытками.
+    """
+    updated = brief(card, view, _allowed_numbers(card), _today())
+    view = dict(view)
+    if updated is None:
+        view.setdefault("brief", None)
+        view["brief_retry_after"] = time.time() + BRIEF_RETRY_SECONDS
+    else:
+        view["brief"] = {**(view.get("brief") or {}), **updated}
+        # A valid answer may omit insight or lose it during number validation.
+        # Remember that this schema was attempted instead of retrying every GET.
+        view["brief_version"] = BRIEF_VERSION
+        view.pop("brief_retry_after", None)
     store.save_role_view(card.card_id, card.version, p.role, view)
     return view
 
@@ -115,22 +129,34 @@ def get(card: Card, p: Profile) -> dict | None:
     return store.role_view(card.card_id, card.version, p.role)
 
 
+def _needs_brief(view: dict | None) -> bool:
+    if view is None:
+        return True
+    if retry_after := view.get("brief_retry_after"):
+        return time.time() >= retry_after
+    if view.get("brief_version") == BRIEF_VERSION:
+        return False
+    return "brief" not in view or bool(view["brief"] and "insight" not in view["brief"])
+
+
 def prepare_async(cards: list[Card], p: Profile):
     """Построить недостающие надстройки в фоне: GET-сводка не ждёт модель, следующая загрузка их покажет."""
     if config.LLM_MODE == "replay":
         return
-    # нет надстройки — построить; надстройка старая, без плашки, — досчитать только плашку (точка входа берёт из неё заголовок)
-    todo = [c for c in cards if (c.card_id, c.version, p.role) not in _busy and ((v := get(c, p)) is None or "brief" not in v or (v["brief"] and "insight" not in v["brief"]))]
-    if not todo:
-        return
     with _busy_lock:
+        todo = [c for c in cards if (c.card_id, c.version, p.role) not in _busy and _needs_brief(get(c, p))]
+        if not todo:
+            return
         _busy.update((c.card_id, c.version, p.role) for c in todo)
 
     def run():
         for c in todo:
             try:
                 view = get(c, p)
-                build(c, p) if view is None else add_brief(c, p, view)
+                if view is None:
+                    build(c, p)
+                elif _needs_brief(view):
+                    add_brief(c, p, view)
             finally:
                 with _busy_lock:
                     _busy.discard((c.card_id, c.version, p.role))
