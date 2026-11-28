@@ -86,3 +86,10 @@ def test_concurrent_builds_call_model_once(monkeypatch):
     [t.start() for t in threads]
     [t.join() for t in threads]
     assert len(calls) == 1 and results[0] == results[1]
+
+
+def test_cached_returns_only_ready_digest(monkeypatch):
+    calls = _setup(monkeypatch, [_view(1, "high_risk", "high", 1)])
+    assert digest.cached("U", P) is None and not calls
+    d = digest.build("U", P)
+    assert digest.cached("U", P) == d and len(calls) == 1

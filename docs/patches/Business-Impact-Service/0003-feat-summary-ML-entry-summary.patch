@@ -1,0 +1,123 @@
+From 464960508182e438f11d829546de4c1e68e2e61b Mon Sep 17 00:00:00 2001
+From: Polina Shevyakova <pasheviakova@gmail.com>
+Date: Sat, 28 Nov 2026 17:41:27 +0300
+Subject: [PATCH] =?UTF-8?q?feat(summary):=20=D0=B4=D0=B2=D0=B0=20=D0=BF?=
+ =?UTF-8?q?=D1=80=D0=B5=D0=B4=D0=BB=D0=BE=D0=B6=D0=B5=D0=BD=D0=B8=D1=8F=20?=
+ =?UTF-8?q?ML=20(entry)=20=D0=B2=20=D0=BE=D1=82=D0=B2=D0=B5=D1=82=D0=B5=20?=
+ =?UTF-8?q?/summary=20=E2=80=94=20=D0=B4=D0=BB=D1=8F=20=D0=B1=D0=BB=D0=BE?=
+ =?UTF-8?q?=D0=BA=D0=B0=20=C2=AB=D0=A1=D0=B0=D0=BC=D0=BE=D0=B5=20=D0=B2?=
+ =?UTF-8?q?=D0=B0=D0=B6=D0=BD=D0=BE=D0=B5=20=D0=B4=D0=BB=D1=8F=20=D0=B2?=
+ =?UTF-8?q?=D0=B0=D1=81=C2=BB?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ .../use_cases/get_company_view_use_case.py    |  7 +++-
+ .../impacts/presentation/http/schemas.py      |  1 +
+ tests/test_summary_entry.py                   | 42 +++++++++++++++++++
+ 3 files changed, 48 insertions(+), 2 deletions(-)
+ create mode 100644 tests/test_summary_entry.py
+
+diff --git a/src/modules/impacts/application/use_cases/get_company_view_use_case.py b/src/modules/impacts/application/use_cases/get_company_view_use_case.py
+index 9fcb492..63e65f1 100644
+--- a/src/modules/impacts/application/use_cases/get_company_view_use_case.py
++++ b/src/modules/impacts/application/use_cases/get_company_view_use_case.py
+@@ -1,6 +1,7 @@
+ from datetime import UTC, datetime, timedelta
+ from uuid import UUID
+ from src.modules.impacts.application.ports.repository import ResultReader
++from src.modules.impacts.domain.digest import digest_entry
+ from src.modules.impacts.domain.entities import normalize_role, period_days
+ from src.modules.impacts.domain.exceptions import ResourceNotFoundError
+ 
+@@ -33,7 +34,7 @@ class GetCompanyViewUseCase:
+         else:
+             result = await self.reader.latest_analysis(company_id, role, requested_by)
+         meta = {"company_id": str(company_id), "role": role, "period": period, "scope": scope, "analysis": None,
+-                "company": None, "display_company": None}
++                "company": None, "display_company": None, "entry": None}
+         if result is None:
+             return {**meta, "items": [], "total": 0, "page": page, "page_size": page_size,
+                     "counts": {"news": 0, "high_risk": 0, "opportunity": 0, "unaccounted": 0, "not_analyzed": 0}, "outcomes": []}
+@@ -45,6 +46,7 @@ class GetCompanyViewUseCase:
+             presentation = await self.reader.get_presentation(UUID(result["request_id"]))
+         summary = presentation["summary"] if presentation else result.get("ml_summary") or {}
+         meta["display_company"] = summary.get("company")
++        meta["entry"] = digest_entry(summary.get("entry"))  # два предложения ML: риски, возможности
+         if request_id is not None and cards_only and (prepared := summary.get("preparedView")):
+             hours = prepared["summary"]["lookbackHours"]
+             meta["period"] = f"{hours // 24}d" if hours > 24 and hours % 24 == 0 else f"{hours}h"
+@@ -134,7 +136,8 @@ class GetCompanyViewUseCase:
+                 items.sort(key=lambda entry: entry["display"]["publishedAt"] or "" if entry else "", reverse=True)
+         items = [entry for entry in items if entry is not None and (status == "all" or entry["status"] == status)]
+         offset = (page - 1) * page_size
+-        return {**meta, "display_company": summary["company"], "calculated_at": summary.get("calculatedAt"),
++        return {**meta, "display_company": summary["company"], "entry": digest_entry(summary.get("entry")) or meta["entry"],
++                "calculated_at": summary.get("calculatedAt"),
+                 "items": items[offset:offset + page_size], "total": len(items), "page": page, "page_size": page_size,
+                 "counts": counts, "outcomes": result["outcomes"]}
+ 
+diff --git a/src/modules/impacts/presentation/http/schemas.py b/src/modules/impacts/presentation/http/schemas.py
+index 15b2978..c07a438 100644
+--- a/src/modules/impacts/presentation/http/schemas.py
++++ b/src/modules/impacts/presentation/http/schemas.py
+@@ -51,6 +51,7 @@ class CompanyView(BaseModel):
+     scope: str = "company"
+     company: dict | None = None
+     display_company: dict | None = None
++    entry: dict | None = None  # дайджест-вход ML: {risks, opportunities}, None — ещё не посчитан
+     calculated_at: AwareDatetime | None = None
+     items: list[FeedItem]
+     total: int
+diff --git a/tests/test_summary_entry.py b/tests/test_summary_entry.py
+new file mode 100644
+index 0000000..c298620
+--- /dev/null
++++ b/tests/test_summary_entry.py
+@@ -0,0 +1,42 @@
++import asyncio
++from uuid import uuid4
++
++from src.modules.impacts.application.use_cases.get_company_view_use_case import GetCompanyViewUseCase
++
++ENTRY = {"risks": {"text": "Ставка остаётся высокой.", "cards": [{"cardId": "c1", "newsId": "n1", "title": "ЦБ"}]},
++         "opportunities": {"text": None, "cards": []}}
++
++
++class Reader:
++    def __init__(self, entry):
++        self.request_id = str(uuid4())
++        self.entry = entry
++
++    async def latest_analysis(self, *args, **kwargs):
++        return {"request_id": self.request_id, "requested_by": str(uuid4()), "context_version": 1, "status": "done",
++                "processing": {}, "error": None, "company_context": {"company": {"name": "ООО"}}, "outcomes": [],
++                "articles": [], "cards": []}
++
++    async def get_presentation(self, request_id):
++        summary = {"company": {"name": "ООО"}, "highlights": [],
++                   "counters": {"highRisks": 0, "opportunities": 0, "totalEvents": 0}}
++        if self.entry is not None:
++            summary["entry"] = self.entry
++        return {"items": [], "summary": {"company": {"name": "ООО"}, "periodViews": {"7d": {"summary": summary, "feed": []}}}}
++
++
++def view(entry):
++    use_case = GetCompanyViewUseCase(Reader(entry))
++    return asyncio.run(use_case.execute(uuid4(), "OWNER", "7d", cards_only=True, collapse=True))
++
++
++def test_summary_passes_ml_entry_through():
++    entry = view(ENTRY)["entry"]
++    assert entry["risks"]["text"] == "Ставка остаётся высокой."
++    assert entry["risks"]["cards"][0]["cardId"] == "c1"
++    assert entry["opportunities"]["text"] is None
++
++
++def test_summary_without_ml_entry_has_none():
++    assert view(None)["entry"] is None
++    assert view({"risks": {"text": " ", "cards": []}})["entry"] is None
+-- 
+2.48.1.windows.1
+

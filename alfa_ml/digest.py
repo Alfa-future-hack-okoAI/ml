@@ -54,7 +54,7 @@ def _key(p: Profile, company_id: str, cards: list[Card]) -> str:
     return hashlib.sha256(raw.encode()).hexdigest()[:24]
 
 
-def build(company_id: str, p: Profile) -> dict:
+def _select(company_id: str, p: Profile):
     week, _ = service._one_per_story(service.feed_views(company_id, p, WEEK_HOURS))
     risks, opps = _pick(week, "high_risk"), _pick(week, "opportunity")
     earlier = []
@@ -63,7 +63,16 @@ def build(company_id: str, p: Profile) -> dict:
         older, _ = service._one_per_story(service.feed_views(company_id, p, EARLIER_HOURS))
         earlier = _pick([v for v in older if v.card.card_id not in ids], "opportunity")
     cards = [v.card for v in risks + opps + earlier]
-    key = _key(p, company_id, cards)
+    return risks, opps, earlier, cards, _key(p, company_id, cards)
+
+
+def cached(company_id: str, p: Profile) -> dict | None:
+    """Готовый дайджест для текущего набора карточек, без вызова модели; None — ещё не посчитан."""
+    return store.digest(_select(company_id, p)[4])
+
+
+def build(company_id: str, p: Profile) -> dict:
+    risks, opps, earlier, cards, key = _select(company_id, p)
     if cached := store.digest(key):
         return cached
     # фоновый прогрев (warm) и запрос BI могут прийти одновременно: модель считает один раз, второй ждёт

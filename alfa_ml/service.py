@@ -661,14 +661,16 @@ def summary(company_id: str, p: Profile, period: str = "24h", include_period_tot
     as_of = store.clock()
     totals = store.article_counts(PERIOD_HOURS if include_period_totals else {period: hours}, as_of)
     vs, same = _one_per_story(feed_views(company_id, p, hours))
+    from alfa_ml import digest                                 # digest импортирует service — импорт здесь, не наверху
     if prepare_role_views:
         roles.prepare_async([v.card for v in vs[:10]], p)     # недостающие надстройки роли — в фоне, к следующей загрузке
-        from alfa_ml import digest                             # два предложения дайджеста — тоже заранее, в фоне
-        digest.warm(company_id, p)
+        digest.warm(company_id, p)                             # два предложения дайджеста — тоже заранее, в фоне
     f = data.context(company_id)[0]
     highlights = [highlight(v, p, i, same.get(v.card.event_id)) for i, v in enumerate(vs[:10], 1)]
     body = _summary_body(company_id, f, p, highlights, vs, totals.get(period, totals.get("24h", 0)),
                          pipeline_version(), as_of.isoformat() if config.LLM_MODE == "replay" or config.AS_OF else None)
+    # два предложения дайджеста-входа, если уже посчитаны (digest.warm выше); модель здесь не вызывается
+    body["entry"] = digest.cached(company_id, p)
     if include_period_totals:
         body["totalEventsByPeriod"] = totals
     out = _summary_document(body, datetime.now(timezone.utc).isoformat())
