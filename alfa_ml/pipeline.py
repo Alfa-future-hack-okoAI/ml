@@ -259,12 +259,26 @@ def with_user_templates(a: ProcessedArticle, company: dict) -> ProcessedArticle:
 def _article_ctx(a: ProcessedArticle, c: dict) -> dict:
     share = FUNCS["share"]
     cp = max(share(c.get("buyers"), a.okved_sections), share(c.get("suppliers"), a.okved_sections))
-    return {"okved_hit": c["okved_section"] in a.okved_sections, "region_hit": c["region"] in a.regions,
+    return {"okved_hit": c["okved_section"] in a.okved_sections, "okved_n": len(a.okved_sections), "region_hit": c["region"] in a.regions,
             "counterparty_hit": cp, "countries": a.countries, "importance": a.importance, "modality": a.modality}
 
 
 def _table(hit: TemplateHit) -> dict:
     return {v.name: v.value for v in hit.table}
+
+
+# Ниже этой уверенности шаблон — побочная тема новости («ЦБ сохранил ставку» одной фразой в новости о курсе рубля):
+# правила без признаков компании (uses: []) — «ставка влияет на всех» — не срабатывают. Held-out 29.11: такая новость
+# дала 42 ложные карточки у компаний без ВЭД и кредитов.
+SIDE_MENTION = 0.7
+
+
+def _no_event(hit: TemplateHit) -> bool:
+    """Тема шаблона узнана, а событие не извлечено: все поля таблицы пусты или «unknown». Тогда правила шаблона,
+    которые смотрят только на профиль компании («ставка влияет на всех», «есть зарплатный проект»), срабатывали
+    на любой новости темы — Северный морской путь, Россельхознадзор, субсидии авиаперелётов (held-out 29.11:
+    17 из 39 ложных карточек). Запасной шаблон generic не пропускается: его связь — разделы ОКВЭД самой новости."""
+    return hit.template_id != "generic" and all(v.value in (None, "", "unknown") for v in hit.table)
 
 
 def match(a: ProcessedArticle, uid: str, company: dict | None = None) -> Match:
@@ -274,10 +288,12 @@ def match(a: ProcessedArticle, uid: str, company: dict | None = None) -> Match:
     known = tpl.load_all()
     for hit in a.templates:
         t = known.get(hit.template_id)
-        if not t or not tpl.applies(t, c):
+        if not t or not tpl.applies(t, c) or _no_event(hit):
             continue
         for b in t.relevance:
             try:
+                if not b.uses and hit.confidence < SIDE_MENTION:
+                    continue        # правило «касается всех» — только когда новость в основном об этом
                 if tpl.evaluate(b.when, c, _table(hit), {}, actx):
                     factors.append(Factor(name=f"{t.id}: {b.why}", weight=round(b.weight * hit.confidence, 3),
                                           source_ids=tpl.source_ids_for(c, b.uses), why=b.why))
@@ -298,7 +314,7 @@ def channels(a: ProcessedArticle, uid: str, company: dict) -> list[Channel]:
     known = tpl.load_all()
     for hit in a.templates:
         t = known.get(hit.template_id)
-        if not t or not tpl.applies(t, company):
+        if not t or not tpl.applies(t, company) or _no_event(hit):
             continue
         table = _table(hit)
         calc = {}

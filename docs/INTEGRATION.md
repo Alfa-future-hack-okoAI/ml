@@ -41,7 +41,7 @@ uv sync && uv run python -X utf8 -m alfa_ml.api     # или: docker compose up 
 | `ACCOUNT_RABBITMQ_URL` | `amqp://account:demo-account-rabbit-password@localhost:25674/account` | брокер Account-Service (другой vhost, другое соединение) |
 | `RABBITMQ_ENABLED` / `ACCOUNT_RABBITMQ_ENABLED` | `1` | `0` — не подключаться к брокеру |
 | `LLM_BUDGET_RUB_PER_DAY` | `300` | потолок расходов на LLM в сутки |
-| `MIN_MATCH_SCORE` | `0.35` | порог связи новости с компанией |
+| `MIN_MATCH_SCORE` | `0.30` | порог связи новости с компанией |
 | `RANK_TAU` | `1.25` | ранг 1–10 = округлить(10 × (1 − e^(−дробный ранг / τ))) |
 | `CARD_DEADLINE_S` / `CHAT_DEADLINE_S` | `60` / `180` | срок сборки карточки и ответа чата, с |
 | `LLM_TIMEOUT_CARD` / `_CHECK` / `_CHAT` / `_DEFAULT` | `30` / `15` / `120` / `60` | таймаут одной попытки вызова модели по роли, с |

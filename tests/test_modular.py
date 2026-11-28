@@ -128,7 +128,8 @@ def test_prepare_answers_by_account_contract(monkeypatch):
                          published_at=datetime.now(timezone.utc), source="test", summary="s", importance=4,
                          okved_sections=["G"],
                          templates=[TemplateHit(template_id="regulation", template_version=1, confidence=1.0,
-                                                table=[TableValue(name="burden", value="more", source_ids=["news:n-prep:s1"])])])
+                                                table=[TableValue(name="burden", value="more", source_ids=["news:n-prep:s1"]),
+                                                       TableValue(name="sectors", value="все отрасли", source_ids=["news:n-prep:s1"])])])
     store.save_article(a)
     built = []
 

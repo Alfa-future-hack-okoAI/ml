@@ -115,7 +115,7 @@ def _old_rule_card(card_id):
     old = Channel(template_id="key_rate", channel="Стоимость заёмных средств", status="high_risk", level="high", because="b",
                   source_ids=["template:key_rate@v1:rule:0"])
     other = Channel(template_id="fx_trade", channel="Импорт", status="opportunity", level="low", because="b",
-                    source_ids=["template:fx_trade@v2:rule:1"])
+                    source_ids=["template:fx_trade@v3:rule:1"])
     channels = [old, other]
     return Card(card_id=card_id, event_id=card_id, company_id="U", status="high_risk", level="high", score=1,
                 what_happened=[], why_important=[], consequences=[], actions=[], bank_view=[], factors=[], trace=[],
@@ -131,7 +131,7 @@ def test_old_cards_get_status_of_new_rule_version(monkeypatch):
     service.store.save_card(card, card.created_at)
     service.store.save_role_view(card.card_id, card.version, "CEO", {"forYou": []})
     fresh = Channel(template_id="key_rate", channel="Стоимость заёмных средств", status="high_risk", level="medium",
-                    because="b", source_ids=["template:key_rate@v2:rule:1"])
+                    because="b", source_ids=["template:key_rate@v3:rule:1"])
     monkeypatch.setattr(service.store, "all_cards", lambda: [service.store.card(card.card_id)])
     monkeypatch.setattr(service.store, "article", lambda e: SimpleNamespace(sentences=[]))
     monkeypatch.setattr(service.data, "context", lambda cid: ({}, {}, []))

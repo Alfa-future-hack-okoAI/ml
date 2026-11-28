@@ -58,7 +58,7 @@ def evaluate(expr: str, company: dict, table: dict, calc: dict, article: dict):
     return expr_mod.evaluate(expr, c=company, t=table, x=calc, a=article)
 
 
-ARTICLE_FIELDS = {"okved_hit", "region_hit", "counterparty_hit", "countries", "importance", "modality"}   # pipeline._article_ctx
+ARTICLE_FIELDS = {"okved_hit", "okved_n", "region_hit", "counterparty_hit", "countries", "importance", "modality"}   # pipeline._article_ctx
 
 
 def source_ids_for(company: dict, uses: list[str]) -> list[str]:
