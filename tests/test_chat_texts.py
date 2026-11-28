@@ -121,3 +121,13 @@ def test_role_view_keeps_hypothesis_mark():
     assert out[0].text == "Гипотеза: спрос на ваши услуги вырастет"
     hedged = roles._clean([{"text": "Спрос может вырасти", "source_ids": ["n2"]}], card, set())
     assert hedged[0].kind == "hypothesis" and hedged[0].text == "Спрос может вырасти"
+
+
+def test_unknown_buyer_industries_are_stated():
+    from alfa_ml import features
+    ft = next(f for f in features.load_all() if f.name == "buyers")
+    v = {"total_rub": 3e8, "count": 40, "top1_share": 0.4, "known_share": 0.25, "sections": {"K": 0.2, "G": 0.05}}
+    text = features._env.from_string(ft.text).render(v=v, r={"revenue_company": 1e9})
+    assert "Для 75,0% суммы отрасль плательщика неизвестна" in text and "сказать нельзя" in text
+    v["known_share"] = 0.8
+    assert "неизвестна" not in features._env.from_string(ft.text).render(v=v, r={"revenue_company": 1e9})
