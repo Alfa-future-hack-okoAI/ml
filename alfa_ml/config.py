@@ -21,6 +21,8 @@ MODELS = {
     "card": os.environ.get("MODEL_CARD", "z-ai/glm-5.3-flash"),
     "check": os.environ.get("MODEL_CHECK", "deepseek/deepseek-v4.1-flash"),
     "chat": os.environ.get("MODEL_CHAT", "qwen/qwen3.6-35b-a3b"),
+    # плашка карточки для беглого чтения (фидбек экспертов 29.11): самая сильная модель — меньше выдумок в сжатии
+    "brief": os.environ.get("MODEL_BRIEF", "moonshotai/kimi-k2.6"),
 }
 
 # Скрытые рассуждения моделей — основная часть цены (Qwen: 699 из 741 выходного токена, ×15 к стоимости).

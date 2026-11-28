@@ -198,3 +198,12 @@ def test_unknown_buyer_industries_are_stated():
     assert "Для 75,0% суммы отрасль плательщика неизвестна" in text and "сказать нельзя" in text
     v["known_share"] = 0.8
     assert "неизвестна" not in features._env.from_string(ft.text).render(v=v, r={"revenue_company": 1e9})
+
+
+def test_unmute_topic_matches_other_word_form(monkeypatch):
+    monkeypatch.setattr(service.store, "save_profile", lambda p: p)
+    p = Profile(profile_id="p", role="CFO", title="x", muted_topics=["крипт"])
+    q, done = service.apply_ops(p, [{"op": "unmute_topic", "topic": "криптовалюта"}])
+    assert q.muted_topics == [] and len(done) == 1
+    q, done = service.apply_ops(p, [{"op": "unmute_topic", "topic": "кр"}])
+    assert q.muted_topics == ["крипт"] and not done

@@ -661,12 +661,16 @@ def summary(company_id: str, p: Profile, period: str = "24h", include_period_tot
     as_of = store.clock()
     totals = store.article_counts(PERIOD_HOURS if include_period_totals else {period: hours}, as_of)
     vs, same = _one_per_story(feed_views(company_id, p, hours))
+    from alfa_ml import digest                                 # digest импортирует service — импорт здесь, не наверху
     if prepare_role_views:
         roles.prepare_async([v.card for v in vs[:10]], p)     # недостающие надстройки роли — в фоне, к следующей загрузке
+        digest.warm(company_id, p)                             # два предложения дайджеста — тоже заранее, в фоне
     f = data.context(company_id)[0]
     highlights = [highlight(v, p, i, same.get(v.card.event_id)) for i, v in enumerate(vs[:10], 1)]
     body = _summary_body(company_id, f, p, highlights, vs, totals.get(period, totals.get("24h", 0)),
                          pipeline_version(), as_of.isoformat() if config.LLM_MODE == "replay" or config.AS_OF else None)
+    # два предложения дайджеста-входа, если уже посчитаны (digest.warm выше); модель здесь не вызывается
+    body["entry"] = digest.cached(company_id, p)
     if include_period_totals:
         body["totalEventsByPeriod"] = totals
     out = _summary_document(body, datetime.now(timezone.utc).isoformat())
@@ -932,7 +936,9 @@ def _apply_ops(p: Profile, ops: list[dict], skipped: list[str], company_id: str 
             q.muted_topics.append(topic); done.append(f"новости, где упоминается «{topic}», скрыты из ленты")
         elif kind == "unmute_topic" and op.get("topic"):
             topic = str(op["topic"]).strip().lower()
-            hit = [x for x in q.muted_topics if x.lower() == topic]
+            # «верни криптовалюту» при скрытом «крипт» — то же слово в другой форме
+            hit = [x for x in q.muted_topics if x.lower() == topic or (min(len(x), len(topic)) >= 4
+                                                                       and (x.lower() in topic or topic in x.lower()))]
             if not hit:
                 skipped.append(f"новости про «{op['topic']}» не были скрыты")
                 continue
