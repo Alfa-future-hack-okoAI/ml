@@ -105,7 +105,7 @@ def test_cards_get_three_lines_from_the_role_brief_or_the_card(monkeypatch):
     out = digest.with_lines({"risks": {"text": "r", "cards": [{"cardId": "c1"}, {"cardId": "gone"}]},
                              "opportunities": {"text": None, "cards": [{"cardId": "c2"}]}}, P)
     first, gone = out["risks"]["cards"]
-    assert first == {"cardId": "c1", "revision": 1, "whatHappened": "ЦБ сохранил ставку",
+    assert first == {"cardId": "c1", "revision": 1, "insight": "", "whatHappened": "ЦБ сохранил ставку",
                      "forCompany": "Кредит дорожает", "check": "Проверьте дату пересмотра"}
     assert gone == {"cardId": "gone"}
     assert out["opportunities"]["cards"][0]["check"] == "Проверить договор"

@@ -57,6 +57,7 @@ def _lines(c: Card, p: Profile) -> dict:
     first = lambda blk: next((x.text for x in getattr(c, blk)), "")
     head = lambda xs: next((x.get("text") for x in xs or [] if isinstance(x, dict) and x.get("text")), "")
     return {"revision": c.version,
+            "insight": brief.get("insight", ""),
             "whatHappened": brief.get("whatHappened") or first("what_happened"),
             "forCompany": head(rv.get("forYou")) or brief.get("summary") or first("why_important"),
             "check": brief.get("action") or head(rv.get("actions")) or first("actions")}

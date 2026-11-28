@@ -24,8 +24,49 @@ def prompts() -> dict:
 
 
 def ask(name: str, *, deadline: float | None = None, **ctx) -> tuple[dict, dict]:
+    """limits в prompts.yaml — поле → максимум знаков (место на экране). Не влезло — один переспрос с ошибкой,
+    не влезло и после него — обрезка по слову: длина гарантирована."""
     p = prompts()[name]
-    return llm.ask_json(p["role"], p["system"], _env.from_string(p["user"]).render(**ctx), deadline=deadline)
+    limits = p.get("limits") or {}
+    system = p["system"] + "".join(f"\nПоле {k} — не длиннее {n} знаков с пробелами." for k, n in limits.items())
+    user = _env.from_string(p["user"]).render(**ctx)
+    out, meta = llm.ask_json(p["role"], system, user, deadline=deadline)
+    over = _over_limits(out, limits)
+    if over:
+        try:
+            out2, meta = llm.ask_json(p["role"], system, user + "\nИСПРАВЬ длину, смысл сохрани: " + "; ".join(
+                f"{k} — {m} знаков при лимите {n}" for k, m, n in over), deadline=deadline)
+            out = out2 if isinstance(out2, dict) else out
+        except llm.LLMError:
+            pass
+        _cut_to_limits(out, limits)
+    return out, meta
+
+
+def _limit_slots(out, path: str):
+    """Пути вида «risks», «for_you[].text»: (контейнер, ключ) для каждого найденного значения."""
+    head, _, rest = path.partition(".")
+    key = head.removesuffix("[]")
+    if not isinstance(out, dict) or key not in out:
+        return
+    if head.endswith("[]"):
+        for x in out[key] if isinstance(out[key], list) else []:
+            yield from _limit_slots(x, rest)
+    elif rest:
+        yield from _limit_slots(out[key], rest)
+    elif isinstance(out[key], str):
+        yield out, key
+
+
+def _over_limits(out, limits: dict) -> list[tuple[str, int, int]]:
+    return [(k, len(c[f]), n) for k, n in limits.items() for c, f in _limit_slots(out, k) if len(c[f]) > n]
+
+
+def _cut_to_limits(out, limits: dict):
+    for k, n in limits.items():
+        for c, f in _limit_slots(out, k):
+            if len(c[f]) > n:
+                c[f] = c[f][:n - 1].rsplit(" ", 1)[0].rstrip(" ,;:—-") + "…"
 
 
 class Trace:

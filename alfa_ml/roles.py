@@ -106,7 +106,7 @@ def brief(card: Card, view: dict, allowed: set, today: str) -> dict | None:
     except llm.LLMError as e:
         log.info("плашка %s не построена: %s", card.card_id, str(e)[:120])
         return None
-    res = {k: str(out.get(k) or "").strip() for k in ("whatHappened", "action", "summary")}
+    res = {k: str(out.get(k) or "").strip() for k in ("insight", "whatHappened", "action", "summary")}
     res = {k: v for k, v in res.items() if v and _numbers(v) <= allowed}
     return res or None
 
@@ -120,7 +120,7 @@ def prepare_async(cards: list[Card], p: Profile):
     if config.LLM_MODE == "replay":
         return
     # нет надстройки — построить; надстройка старая, без плашки, — досчитать только плашку (точка входа берёт из неё заголовок)
-    todo = [c for c in cards if (c.card_id, c.version, p.role) not in _busy and ((v := get(c, p)) is None or "brief" not in v)]
+    todo = [c for c in cards if (c.card_id, c.version, p.role) not in _busy and ((v := get(c, p)) is None or "brief" not in v or (v["brief"] and "insight" not in v["brief"]))]
     if not todo:
         return
     with _busy_lock:
