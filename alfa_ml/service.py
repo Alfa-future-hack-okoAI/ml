@@ -126,7 +126,7 @@ def _pick(sel: Selection, uid: str, company: dict, p: Profile) -> tuple[list, li
     arts = store.articles(sel.lookback_hours, pl.TRIAGE_MIN)
     story = stories.group(arts)                    # сюжеты — по общему разбору, одинаковые для всех компаний
     arts = [pl.with_user_templates(a, company) for a in arts]   # + шаблоны пользователей этой компании
-    matches = sorted(((pl.match(a, uid, company), a) for a in arts if a.templates), key=lambda x: (-x[0].score, x[1].event_id))
+    matches = sorted(((pl.match(a, uid, company), a) for a in arts if a.templates), key=lambda x: pl.rank_key(*x))
     chosen, skipped, taken = [], [], {}
     for m, a in matches:
         if len(chosen) >= sel.max_news:
@@ -205,7 +205,7 @@ def _prepare_daily_batch(ev: AiPreparationRequested, company: dict, ctx_version:
     taken = {story_id(article) for article in articles if article.event_id in covered}
     matches = sorted(((pl.match(article, uid, company), article) for article in articles
                       if article.templates and article.event_id not in covered),
-                     key=lambda match: (-match[0].score, match[1].event_id))
+                     key=lambda match: pl.rank_key(*match))
     missing = []
     for match, article in matches:
         if match.score < config.MIN_MATCH_SCORE:

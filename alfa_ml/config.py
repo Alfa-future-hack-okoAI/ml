@@ -113,7 +113,8 @@ ACCOUNT_KEY_FAILED = "company.ai-preparation.failed.v1"
 AUTO_CARDS = os.environ.get("AUTO_CARDS", "0") == "1"
 DEMO_COMPANIES = [c for c in os.environ.get("DEMO_COMPANIES", "").split(",") if c]
 CARDS_PER_EVENT = int(os.environ.get("CARDS_PER_EVENT", "3"))   # бюджет: карточки только для топ-N компаний
-MIN_MATCH_SCORE = float(os.environ.get("MIN_MATCH_SCORE", "0.35"))
+# 0,35 → 0,30 (held-out 29.11, правила v4/v5): при 0,30 точность показанных 0,80, полнота 0,76 по 84 компаниям
+MIN_MATCH_SCORE = float(os.environ.get("MIN_MATCH_SCORE", "0.30"))
 RANK_TAU = float(os.environ.get("RANK_TAU", "1.25"))     # ранг для показа = округлить(10 × (1 − e^(−rankRaw / τ))); τ = медиана / ln 2
 
 DISCLAIMER = (

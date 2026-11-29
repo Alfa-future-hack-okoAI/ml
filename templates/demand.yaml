@@ -1,5 +1,5 @@
 id: demand
-version: 3
+version: 5
 title: Потребительский и инвестиционный спрос, инфляция
 description: >
   Инфляция, потребление, розничные продажи, доходы населения, рынок труда, зарплаты, рост или
@@ -33,11 +33,17 @@ rules:
     because: "Больше 40% поступлений — от одного плательщика; при спаде его закупки могут сократиться"
     uses: [buyer_concentration]
 relevance:
-  - {when: "True", weight: 0.15, why: "Спрос и инфляция влияют на всех", uses: []}
-  - {when: "c.okved_section in ('G', 'I')", weight: 0.4, why: "Торговля и услуги напрямую зависят от спроса", uses: [okved_section]}
-  - {when: "c.has_payroll", weight: 0.1, why: "Есть зарплатный проект", uses: [has_payroll]}
+  # v5 (held-out 29.11, разбор 39 ложных карточек и пропусков): «влияет на всех» и зарплатный проект — только для новости об инфляции или о всей экономике:
+  # срабатывали на экспорте зерна в Африку (65 из 65 не относятся) и Северном морском пути
+  - {when: "t.inflation_move in ('up', 'down') or broad_sectors(t.sectors)", weight: 0.15, why: "Спрос и инфляция влияют на всех", uses: []}
+  - {when: "(c.okved_section in ('F', 'L') or (c.okved_name and 'застрой' in c.okved_name.lower())) and t.sectors and 'ипотек' in t.sectors.lower()", weight: 0.45, why: "Ипотека — спрос на жильё и недвижимость", uses: [okved_section]}
+  # v4: срабатывало на любой новости шаблона у любой торговли — автопром, экспорт зерна, банковское кредитование
+  # у топливного оптовика (разметка бизнес-аналитика, train: 28 из 61 срабатывания на неотносящихся). Теперь — только новость
+  # об инфляции, о всей экономике или об отрасли компании.
+  - {when: "c.okved_section in ('G', 'I') and (t.inflation_move in ('up', 'down') or broad_sectors(t.sectors) or sector_hit(t.sectors, c.okved_name))", weight: 0.4, why: "Торговля и услуги напрямую зависят от спроса", uses: [okved_section]}
+  - {when: "c.has_payroll and (t.inflation_move in ('up', 'down') or broad_sectors(t.sectors))", weight: 0.1, why: "Есть зарплатный проект", uses: [has_payroll]}
   # Вес снижен 24.11 по разметке 474 пар (docs/quality/match_eval.md): зависимость от покупателя не говорит, касается ли новость о спросе компании; 20 из 51 срабатывания на неотносящихся; вклад в регрессии отрицательный
-  - {when: "c.buyer_concentration", weight: 0.05, why: "Высокая зависимость от одного покупателя", uses: [buyer_concentration]}
+  - {when: "c.buyer_concentration and t.demand_move in ('up', 'down')", weight: 0.05, why: "Высокая зависимость от одного покупателя", uses: [buyer_concentration]}
 bank_query: потребление спрос инфляция прогноз рынок труда
 card_guidance: >
   Покажи, через что спрос доходит до выручки этой компании (её отрасль, концентрация покупателей).

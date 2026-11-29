@@ -2,12 +2,13 @@
 
 Одно событие = общий главный шаблон новости + совпали ключевые поля его таблицы (story_key в YAML шаблона:
 у ставки — «14 %, без изменения, сохранена») + публикации не дальше STORY_WINDOW_H друг от друга + общих слов
-не меньше MIN_WORDS + есть общий участник, если сущности извлечены у обеих. Пустое ключевое поле («не указано») не совпадает ни с чем. У шаблона без story_key сюжет —
-только почти одинаковый текст (TEXT_ONLY). Решение объяснимо: why у пары — какие поля совпали и сходство текста.
+не меньше MIN_WORDS + есть общий участник, если сущности извлечены у обеих. Заполненные ключевые поля всех новостей
+сюжета должны быть согласованы. У шаблона без story_key сюжет — только похожий текст (TEXT_ONLY).
+Решение объяснимо: why у пары — какие поля совпали и сходство текста.
 """
 import re
 from collections import Counter
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import NamedTuple
 
 from alfa_ml import templates as tpl
@@ -17,6 +18,11 @@ STORY_WINDOW_H = 24   # 72 ч склеивали утренние биржевы
 MIN_WORDS = 0.12      # коэффициент Жаккара по основам слов: страховка от совпадения таблиц у разных событий
 TEXT_ONLY = 0.6       # для шаблонов без story_key
 SAME_TEXT = 0.85      # почти дословная перепечатка — одно событие при любом шаблоне таблицы
+# Неполная таблица: одно ключевое поле не извлечено («Банк России обновил прогноз» — без уровня ставки). Раньше такая
+# новость не склеивалась ни с чем, и одно заседание ЦБ 23.10 давало несколько «событий» важности 5 (held-out 29.11).
+# Теперь — одно событие, если извлечённые поля не противоречат, есть общий участник, общих слов не меньше MIN_WORDS
+# и публикации не дальше PARTIAL_WINDOW_H (сводки рынка соседних дней — разные события).
+PARTIAL_WINDOW_H = 12
 RARE_SHARE = 0.01     # «редкое» слово — встречается не больше чем в 1% новостей корпуса (и не больше чем в двух при малом)
 _AGENCIES = {"interfax.ru", "интерфакс", "тасс", "риа новости", "рбк", "reuters", "bloomberg"}   # источник, а не участник
 _STOP = set("и в во на по с со к ко о об от до из за для не что как это его ее их при а но или же ли то бы".split())
@@ -34,6 +40,18 @@ def _norm(v):
     if isinstance(v, (int, float)) and not isinstance(v, bool):
         return round(float(v), 2)
     return str(v).strip().lower()
+
+
+def partial_key(a: ProcessedArticle) -> tuple | None:
+    """Ключевые поля главного шаблона как есть, с None на месте неизвлечённых; None — у шаблона нет story_key."""
+    if not a.templates:
+        return None
+    hit = max(a.templates, key=lambda h: h.confidence)
+    t = tpl.load_all().get(hit.template_id)
+    if not t or not t.story_key:
+        return None
+    table = {v.name: _norm(v.value) for v in hit.table}
+    return tuple(table.get(k) for k in t.story_key)
 
 
 def signature(a: ProcessedArticle) -> tuple[str, tuple | None] | None:
@@ -54,11 +72,18 @@ class _StoryTerms(NamedTuple):
     words: set[str]
     entities: set[str]
     modality: str
+    partial: tuple | None
+    at: datetime | None
 
 
 def _terms(article: ProcessedArticle) -> _StoryTerms:
     return _StoryTerms(signature(article), _words(article),
-                       {e.strip().lower() for e in article.entities} - _AGENCIES, article.modality)
+                       {e.strip().lower() for e in article.entities} - _AGENCIES, article.modality, partial_key(article),
+                       article.published_at)
+
+
+def _compatible_keys(a: tuple, b: tuple) -> bool:
+    return all(x is None or y is None or x == y for x, y in zip(a, b))
 
 
 def _compare(a: _StoryTerms, b: _StoryTerms, df: Counter | None) -> str | None:
@@ -83,6 +108,13 @@ def _compare(a: _StoryTerms, b: _StoryTerms, df: Counter | None) -> str | None:
             if rare:
                 return f"шаблон {sa[0]}, текст совпадает на {j:.0%}, общее редкое: {', '.join(sorted(rare)[:3])}"
         return None
+    if ((sa[1] == () or sb[1] == ()) and a.partial and b.partial and ea & eb and j >= MIN_WORDS
+            and a.at and b.at and abs(a.at - b.at) <= timedelta(hours=PARTIAL_WINDOW_H)
+            and _compatible_keys(a.partial, b.partial)):
+        filled = [f"{k}={x if x is not None else y}" for k, x, y in zip(tpl.load_all()[sa[0]].story_key, a.partial, b.partial)
+                  if (x if x is not None else y) is not None]
+        return (f"шаблон {sa[0]}: таблица неполная, извлечённое не противоречит ({', '.join(filled) or 'полей нет'}); "
+                f"общий участник {sorted(ea & eb)[0]}; общих слов {j:.0%}")
     if sa[1] and sa[1] == sb[1] and j >= MIN_WORDS:
         keys = tpl.load_all()[sa[0]].story_key
         return f"шаблон {sa[0]}: " + ", ".join(f"{k}={v}" for k, v in zip(keys, sa[1])) + f"; общих слов {j:.0%}"
@@ -105,6 +137,7 @@ def group(arts: list[ProcessedArticle]) -> dict[str, dict]:
     parent = {a.news_id: a.news_id for a in arts}
     why = {}
     terms = {a.news_id: _terms(a) for a in arts}
+    group_keys = {nid: term.partial for nid, term in terms.items()}
     by_template: dict[str, list[ProcessedArticle]] = {}
     for a in arts:
         if key := terms[a.news_id].signature:
@@ -133,6 +166,12 @@ def group(arts: list[ProcessedArticle]) -> dict[str, dict]:
                                         or not _compare(terms[ra], terms[b.news_id], df)):
                     continue
                 first, other = sorted((ra, rb), key=order.get)
+                first_key, other_key = group_keys[first], group_keys[other]
+                if first_key is not None and other_key is not None:
+                    # Первая публикация может быть неполной, поэтому сверяем всё, что известно о двух сюжетах.
+                    if not _compatible_keys(first_key, other_key):
+                        continue
+                    group_keys[first] = tuple(x if x is not None else y for x, y in zip(first_key, other_key))
                 parent[other] = first
                 why.setdefault(b.news_id, reason)
     roots = {root(x) for x in why}

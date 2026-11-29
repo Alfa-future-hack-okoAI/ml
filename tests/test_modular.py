@@ -128,7 +128,8 @@ def test_prepare_answers_by_account_contract(monkeypatch):
                          published_at=datetime.now(timezone.utc), source="test", summary="s", importance=4,
                          okved_sections=["G"],
                          templates=[TemplateHit(template_id="regulation", template_version=1, confidence=1.0,
-                                                table=[TableValue(name="burden", value="more", source_ids=["news:n-prep:s1"])])])
+                                                table=[TableValue(name="burden", value="more", source_ids=["news:n-prep:s1"]),
+                                                       TableValue(name="sectors", value="все отрасли", source_ids=["news:n-prep:s1"])])])
     store.save_article(a)
     built = []
 
@@ -170,7 +171,8 @@ def test_ml_context_and_excluded_company():
     import jsonschema
     raw = data.raw_from_event(REQ_ML["context"])
     f = features.compute(raw, REQ_ML["company_id"])[0]
-    assert f["is_large"] is True and f["revenue"] == pytest.approx(1580841.0) and f["group_revenue"] == pytest.approx(36887964257.0)
+    # is_large — по собственной выручке (> 15 млрд ₽), не по группе: у этой компании 1,6 млн ₽ при группе 36,9 млрд
+    assert f["is_large"] is False and f["revenue"] == pytest.approx(1580841.0) and f["group_revenue"] == pytest.approx(36887964257.0)
     assert f["buyers"]["total_rub"] == pytest.approx(3985000.0) and f["buyer_concentration"] is True
     ex = json.loads(json.dumps(REQ_ML))
     ex["context"]["ml_context"]["excluded_from_ml"] = True
@@ -327,6 +329,40 @@ def test_stories_merge_same_event_by_template_table_not_by_topic():
     assert g["a"]["story_id"] == g["b"]["story_id"] == "a" and "rate_new=14.0" in g["b"]["why"]
     assert "c" not in g and "d" not in g and "e" not in g
     assert g["g"]["story_id"] == "f" and "почти тот же текст" in g["g"]["why"]
+
+
+def test_stories_merge_retelling_with_incomplete_table():
+    """Пересказ решения ЦБ без уровня ставки — то же событие, если извлечённое не противоречит и публикации рядом."""
+    from alfa_ml import stories
+    rate = {"rate_new": 16.5, "rate_change_pp": -0.5, "direction": "down"}
+    arts = [
+        _art("a", "Банк России снизил ключевую ставку до 16,5% годовых", 0, "key_rate", rate),
+        _art("b", "Банк России снизил ключевую ставку и обновил прогноз", 3, "key_rate", {**rate, "rate_new": None}),
+        _art("c", "Банк России повысил ключевую ставку и обновил прогноз", 3, "key_rate",
+             {**rate, "rate_new": None, "direction": "up"}),                                     # противоречит
+        _art("d", "Банк России снизил ключевую ставку: обзор недели", 20, "key_rate", {**rate, "rate_new": None}),  # > 12 ч
+    ]
+    g = stories.group(arts)
+    assert g["b"]["story_id"] == "a" and "таблица неполная" in g["b"]["why"]
+    assert "c" not in g and "d" not in g
+
+
+def test_stories_do_not_merge_opposite_price_moves_through_incomplete_table():
+    from alfa_ml import stories
+
+    arts = [
+        _art("partial", "Нефть Brent изменилась в цене на биржевых торгах", 0,
+             "commodities", {"commodity": "нефть"}, ("Brent",)),
+        _art("up", "Котировки нефти Brent выросли на биржевых торгах после новостей о поставках", 1,
+             "commodities", {"commodity": "нефть", "price_move": "up"}, ("Brent",)),
+        _art("down", "Нефть Brent подешевела на биржевых торгах из-за снижения спроса", 2,
+             "commodities", {"commodity": "нефть", "price_move": "down"}, ("Brent",)),
+    ]
+    assert stories.same_event(arts[0], arts[1])
+    assert stories.same_event(arts[0], arts[2])
+    grouped = stories.group(arts)
+    assert grouped["up"]["story_id"] == "partial"
+    assert "down" not in grouped
 
 
 def test_feedback_counts_in_quality_report():
