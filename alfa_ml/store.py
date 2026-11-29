@@ -208,6 +208,10 @@ def save_card(c: Card, published_at: datetime | None, *, overwrite: bool = True)
         if old:                                   # прежняя версия уходит в историю, не теряется
             o = Card.model_validate_json(old[0])
             _db.execute("insert or replace into card_history values (?,?,?,?)", (o.card_id, o.version, old[0], _now()))
+            # Две параллельные пересборки читают одну версию и обе считают себя следующей. Номер назначается здесь,
+            # под блокировкой: вторая запись получает следующий номер, а не тот же с другими выводами.
+            if c.version <= o.version:
+                c.version = o.version + 1
         _db.execute("insert or replace into cards values (?,?,?,?,?,?,?)",
                     (c.card_id, c.event_id, c.company_id, c.score, c.status,
                      (published_at or c.created_at).isoformat(), c.model_dump_json()))
