@@ -54,12 +54,26 @@ def city_region() -> dict[str, str]:
     return {c: v.most_common(1)[0][0] for c, v in votes.items() if c}
 
 
+def _stem(name: str) -> str:
+    """Первые 5 букв; у коротких названий — без последней буквы, чтобы «Уфа» находилась и в «в Уфе»."""
+    n = name.lower().replace("ё", "е").strip()
+    return n[:5] if len(n) > 5 else n[:-1] if len(n) > 3 else n[:2] if len(n) == 3 else n
+
+
 def _mentioned(name: str, a: ProcessedArticle) -> bool:
     """Регион назван в тексте новости, а не только в строке места выпуска или во времени «по Москве»."""
-    stem = name.lower().replace("ё", "е")[:5]
+    stem = _stem(name)
     texts = [a.title, a.summary] + [s.text for s in a.sentences if not _DATELINE.match(s.text.strip())]
     body = re.sub(r"по москв\w*|мск\b", " ", " ".join(texts).lower().replace("ё", "е"))
     return stem in body
+
+
+def _dateline_only(name: str, a: ProcessedArticle) -> bool:
+    """Город назван только строкой места выпуска («Уфа.» в начале новости на другую тему). Регион, которого нет
+    ни в тексте, ни в строке выпуска (модель вывела его по смыслу), остаётся."""
+    stem = _stem(name)
+    lines = [s.text.strip().lower().replace("ё", "е") for s in a.sentences if _DATELINE.match(s.text.strip())]
+    return any(stem in line for line in lines) and not _mentioned(name, a)
 
 
 def news_keys(a: ProcessedArticle) -> set[str]:
@@ -68,7 +82,7 @@ def news_keys(a: ProcessedArticle) -> set[str]:
     cmap = city_region()
     for r in a.regions:
         k = key(r)
-        if not k or (k in ("москва", "санкт-петербург") and not _mentioned(r, a)):
+        if not k or (k in ("москва", "санкт-петербург") and not _mentioned(r, a)) or _dateline_only(r, a):
             continue
         out.add(k)
         if k in cmap:
