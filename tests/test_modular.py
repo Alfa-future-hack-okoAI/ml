@@ -735,3 +735,17 @@ def test_chat_finds_card_of_prepared_news():
     m = api.ChatIn(companyId=UID, message="что это значит", contextFeedItemId=str(nid))
     assert api._context_card(m, EXT) == card.card_id
     assert api._context_card(api.ChatIn(companyId=UID, message="x", contextFeedItemId="нет такой"), EXT) is None
+
+
+def test_stories_do_not_merge_two_empty_tables():
+    """Две сводки Росстата с пустой таблицей demand — разные события, хоть участник и слова общие."""
+    from alfa_ml import stories
+    empty = {"demand_move": "unknown", "inflation_move": "unknown"}
+    arts = [_art("ind", "Росстат: промышленное производство в октябре выросло на 2%", 0, "demand", empty, ("Росстат",)),
+            _art("ret", "Росстат: оборот розницы в октябре вырос на 3%", 1, "demand", empty, ("Росстат",))]
+    assert stories.group(arts) == {}
+    filled = {"demand_move": "up", "inflation_move": "unknown"}
+    arts[1] = _art("ret", "Росстат: промышленное производство в октябре выросло", 1, "demand", filled, ("Росстат",))
+    arts[0] = _art("ind", "Росстат: промышленное производство в октябре выросло на 2%", 0, "demand",
+                   {"demand_move": "up", "inflation_move": None}, ("Росстат",))
+    assert stories.group(arts)["ret"]["story_id"] == "ind"
