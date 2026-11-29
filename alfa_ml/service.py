@@ -18,6 +18,7 @@ from alfa_ml.contracts import AiPreparationRequested, Card, CollectedNews, Profi
 
 log = logging.getLogger("alfa_ml")
 LEVELS = {"low": 1, "medium": 2, "high": 3}
+MANUAL_REPORT_WORKERS = 5
 BUDGET_RUB = float(os.environ.get("LLM_BUDGET_RUB_PER_DAY", "300"))
 
 
@@ -136,22 +137,27 @@ def prepare(ev: AiPreparationRequested) -> tuple[dict, dict | None]:
     with lock:                                    # одинаковое смысловое задание не генерируется параллельно
         res = store.result_by_key(key)
         if res is None:
-            cards, reason = [], None
-            for m, a in chosen:
+            def prepare_card(item):
+                _, a = item
                 old = store.card(f"card_{a.event_id}_{uid}")
                 if old and old.context_version == ctx_version:     # тот же контекст и те же правки — не пересобираем
-                    cards.append(old)
-                    continue
-                if not _budget_left():
-                    reason = "дневной бюджет LLM исчерпан — построены не все карточки"
-                    break
-                try:
-                    card = pl.build_card(a, uid, instruction=old.instruction if old else None, prev=old)
-                except llm.LLMError as e:          # обрыв провайдера или replay без ключа: отдаём то, что уже есть
-                    reason = f"модель недоступна — построены не все карточки ({str(e)[:120]})"
-                    break
-                store.save_card(card, a.published_at)
-                cards.append(card)
+                    card = old
+                else:
+                    if not _budget_left():
+                        return None, "дневной бюджет LLM исчерпан — построены не все карточки"
+                    try:
+                        card = pl.build_card(a, uid, instruction=old.instruction if old else None, prev=old)
+                    except llm.LLMError as e:          # сбой одной карточки не отменяет остальные
+                        return None, f"модель недоступна — построены не все карточки ({str(e)[:120]})"
+                    store.save_card(card, a.published_at)
+                if roles.get(card, p) is None:
+                    roles.build(card, p)
+                return card, None
+
+            with ThreadPoolExecutor(max_workers=MANUAL_REPORT_WORKERS) as ex:
+                outcomes = list(ex.map(prepare_card, chosen))
+            cards = [card for card, _ in outcomes if card is not None]
+            reason = next((failure for _, failure in outcomes if failure is not None), None)
             if chosen and not cards:
                 out = _finished(ev, error={"code": "BUDGET_EXHAUSTED", "retryable": True,
                                            "message": "Дневной бюджет LLM исчерпан, карточки не построены"})
@@ -159,14 +165,12 @@ def prepare(ev: AiPreparationRequested) -> tuple[dict, dict | None]:
                 return out, None
             if not chosen:
                 reason = f"за {ev.selection.lookback_hours} ч нет новостей, связанных с компанией (порог связи {config.MIN_MATCH_SCORE})"
-            for c in cards:                       # роль известна из события — надстройка сразу, к первому показу
-                if roles.get(c, p) is None:
-                    roles.build(c, p)
             res = {"result_id": str(uuid.uuid4()), "generated_at": datetime.now(timezone.utc).isoformat(),
                    "company_id": uid, "role": ev.role, "context_version": ev.context_version, "ml_context_version": ctx_version,
                    "selection": ev.selection.model_dump(), "news_revision": news_revision, "pipeline_version": pv,
                    "card_ids": [c.card_id for c in cards], "skipped": weak, "reason": reason}
-            store.save_result(res["result_id"], key, res)
+            partial = len(cards) < len(chosen)
+            store.save_result(res["result_id"], f"partial:{uuid.uuid4()}" if partial else key, res)
     out = _finished(ev, result={k: res[k] for k in ("result_id", "news_revision", "pipeline_version", "generated_at")})
     store.save_response(ev.request_id, out)
     return out, res
@@ -375,7 +379,7 @@ def regenerate(company_id: str, p: Profile, period: str = "24h", max_news: int =
             return
         store.save_card(card, a.published_at)
 
-    with ThreadPoolExecutor(3) as ex:
+    with ThreadPoolExecutor(max_workers=MANUAL_REPORT_WORKERS) as ex:
         list(ex.map(one, todo))
     return summary(company_id, p, period)
 
