@@ -753,11 +753,14 @@ def refresh_rule_status() -> int:
                 companies[c.company_id] = data.context(c.company_id)[:2]
             company, company_sources = companies[c.company_id]
             fresh = pl.channels(a, c.company_id, company)
+            # Балл и факторы — по тем же новым правилам: иначе лента ранжировала по старому баллу
+            # (1,092 при новом расчёте 0) карточку, которая по новой версии ниже порога.
+            m = pl.match(a, c.company_id, company)
         except Exception:
             log.exception("статус карточки %s не пересчитан", c.card_id)
             continue
         updated_channels = [ch for ch in fresh if ch.template_id in stale]
-        required_sources = {i for ch in updated_channels for i in ch.source_ids}
+        required_sources = {i for ch in updated_channels for i in ch.source_ids} | {i for f in m.factors for i in f.source_ids}
         missing = required_sources - c.sources.keys()
         available = {**company_sources, **{s.id: s for s in a.sentences}}
         for ch in updated_channels:
@@ -769,7 +772,8 @@ def refresh_rule_status() -> int:
         chans = [ch for ch in c.channels if ch.template_id not in stale] + updated_channels
         top = max(chans, key=lambda ch: LEVELS[ch.level], default=None)
         status, level = (top.status, top.level) if top else ("unaccounted", "low")
-        updated = c.model_copy(update={"status": status, "level": level, "channels": chans, "sources": sources})
+        updated = c.model_copy(update={"status": status, "level": level, "channels": chans, "sources": sources,
+                                       "score": m.score, "factors": m.factors})
         if store.update_card_rules(c, updated):
             changed += 1
     return changed

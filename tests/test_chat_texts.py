@@ -136,8 +136,12 @@ def test_old_cards_get_status_of_new_rule_version(monkeypatch):
     monkeypatch.setattr(service.store, "article", lambda e: SimpleNamespace(sentences=[]))
     monkeypatch.setattr(service.data, "context", lambda cid: ({}, {}, []))
     monkeypatch.setattr(service.pl, "channels", lambda a, cid, c: [fresh])
+    from alfa_ml.contracts import Match
+    monkeypatch.setattr(service.pl, "match", lambda a, cid, c: Match(event_id=card.event_id, company_id=cid, score=0.12, factors=[]))
     assert service.refresh_rule_status() == 1
     c = service.store.card(card.card_id)
+    assert c.score == 0.12 and c.factors == []           # балл ленты — по новым правилам, а не старый 1
+    assert service.store._db.execute("select score from cards where card_id=?", (card.card_id,)).fetchone()[0] == 0.12
     assert (c.status, c.level) == ("high_risk", "medium") and [ch.template_id for ch in c.channels] == ["fx_trade", "key_rate"]
     assert set(c.sources) == card.sources.keys() | set(fresh.source_ids)
     assert c.version == card.version + 1

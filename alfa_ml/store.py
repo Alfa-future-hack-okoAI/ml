@@ -276,8 +276,8 @@ def update_card_rules(previous: Card, updated: Card) -> bool:
         if row is None or Card.model_validate_json(row[0]) != previous:
             return False
         updated = updated.model_copy(update={"version": previous.version + 1})
-        written = _db.execute("update cards set status=?, json=? where card_id=? and json=?",
-                              (updated.status, updated.model_dump_json(), previous.card_id, row[0]))
+        written = _db.execute("update cards set status=?, score=?, json=? where card_id=? and json=?",
+                              (updated.status, updated.score, updated.model_dump_json(), previous.card_id, row[0]))
         if not written.rowcount:
             return False
         _db.execute("insert or replace into card_history values (?,?,?,?)",
