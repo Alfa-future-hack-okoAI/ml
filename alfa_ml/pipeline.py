@@ -648,6 +648,11 @@ JARGON = re.compile(r"high_risk|unaccounted|opportunity|\b(?:medium|low|high)\b|
                     re.IGNORECASE)
 
 
+def _entities(a: ProcessedArticle) -> set[str]:
+    from alfa_ml import stories
+    return {e.strip().lower() for e in a.entities} - stories._AGENCIES
+
+
 def later_candidates(a: ProcessedArticle, today: datetime) -> list[tuple[ProcessedArticle, list[str]]]:
     """Поздние новости о том же, что новость a, и общие редкие слова с ней — по ним видно, почему новость взята.
 
@@ -667,6 +672,7 @@ def later_candidates(a: ProcessedArticle, today: datetime) -> list[tuple[Process
     df = Counter(w for x in pool for w in stories._words(x))
     rare_max = max(2, int(LATER_RARE_SHARE * len(pool)))
     mine = {w for w in stories._words(a) if df[w] <= rare_max}
+    mine_entities = _entities(a)
     out = []
     for x in pool:
         if (x.event_id == a.event_id or not x.published_at or x.published_at <= a.published_at or x.importance < 4
@@ -680,7 +686,12 @@ def later_candidates(a: ProcessedArticle, today: datetime) -> list[tuple[Process
             mine_tab = next((_table(h) for h in a.templates if h.template_id == t.id), {})
             x_tab = next((_table(h) for h in x.templates if h.template_id == t.id), {})
             text_keys = [c.name for c in t.table if c.name in t.story_key and c.type == "text"]
-            if any(mine_tab.get(k) and x_tab.get(k) and not sector_hit(mine_tab[k], x_tab[k]) for k in text_keys):
+            both = [k for k in text_keys if mine_tab.get(k) and x_tab.get(k)]
+            if any(not sector_hit(mine_tab[k], x_tab[k]) for k in both):
+                continue
+            # Совпадения шаблона мало: у demand нет текстовых ключей, и к карточке о гостиницах приходила новость
+            # о продажах электромобилей. Нужен общий предмет, общий участник или LATER_MIN_RARE общих редких слов.
+            if not both and not (mine_entities & _entities(x)) and len(shared) < LATER_MIN_RARE:
                 continue
         elif len(shared) < LATER_MIN_RARE:
             continue
