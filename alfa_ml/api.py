@@ -143,14 +143,15 @@ def get_news(news_id: str):
 @app.get("/v1/feed", summary="Лента новостей компании с меткой: высокий риск / возможность / не учтено / не анализировалась",
          description="scope=company (по умолчанию) — только новости, связанные с компанией (балл связи ≥ 0,35 или есть карточка); "
                      "scope=all — все разобранные новости за период. period: 24h, 3d, 7d, 30d. "
+                     "include_hidden=true — вернуть скрытые пользователем новости с excluded=true для серого отображения. "
                      "status=not_analyzed — новость подходит компании, но карточку ещё не строили; cardId=null. "
                      "Полная карточка — GET /v1/cards/{cardId}.")
 def feed(company_id: str, role: str | None = None, user_id: str | None = None, profile_id: str | None = None, period: str = "24h",
          scope: str = "company", status: str = "all", sort_by: str = "rank", collapse: bool = True,
-         include_story: bool = False):
+         include_story: bool = False, include_hidden: bool = False):
     # без _cid: на UUID (BI) — только карточки этого UUID, на U_* (product) — и его UUID (store.cards)
     return service.feed(company_id, _profile(profile_id, role, company_id, user_id), period, scope, status, sort_by,
-                        collapse, include_story)
+                        collapse, include_story, include_hidden)
 
 
 @app.get("/v1/summary", summary="Сводка: счётчики и карточки «самое важное» (форма GET /api/news/summary)")

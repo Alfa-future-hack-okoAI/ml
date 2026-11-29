@@ -612,6 +612,75 @@ def test_feed_actions_hide_and_pin(monkeypatch):
     assert "n-hide" in ids("u1")
 
 
+def test_v1_feed_can_return_explicitly_hidden_news_without_rank_or_collapse(monkeypatch):
+    """Opt-in feed exposes server-side exclusions as separate, unranked rows for grey rendering."""
+    from alfa_ml import api
+
+    uid = UID
+    store.save_company(uid, "U_test-gray-feed", "test", data.raw_from_event(EVENT["context"]))
+    visible = _art("n-gray-visible", "Банк России сохранил ключевую ставку", 0, "key_rate", {"rate_new": 14.0})
+    hidden_low = _art("n-gray-low", visible.title, 1, "key_rate", {"rate_new": 14.0})
+    hidden_no_card = _art("n-gray-no-card", "Отдельная новость без карточки", 2, "key_rate", {"rate_new": 14.0})
+    hidden_old = _art("n-gray-old", "Старая скрытая новость", -(31 * 24), "key_rate", {"rate_new": 14.0})
+    for article in (visible, hidden_low, hidden_no_card, hidden_old):
+        store.save_article(article)
+
+    def save_card(article, *, status, score):
+        card = pipeline.Card(card_id=f"card_{article.event_id}_{uid}", event_id=article.event_id, company_id=uid,
+                             status=status, level="medium", score=score, what_happened=[], why_important=[],
+                             consequences=[], actions=[], bank_view=[], channels=[], factors=[], sources={},
+                             disclaimer="", trace=[], created_at=article.published_at)
+        store.save_card(card, article.published_at)
+
+    save_card(visible, status="opportunity", score=0.8)
+    save_card(hidden_low, status="high_risk", score=config.MIN_MATCH_SCORE - 0.01)
+    monkeypatch.setattr(config, "AS_OF", "2026-10-23T12:00:00+00:00")
+    match_calls = []
+
+    def low_match(article, company_id, company=None):
+        match_calls.append(article.event_id)
+        return pipeline.Match(event_id=article.event_id, company_id=company_id, score=0.0, factors=[])
+
+    monkeypatch.setattr(service.pl, "match", low_match)
+    for event_id in (hidden_low.event_id, hidden_no_card.event_id, hidden_old.event_id):
+        response = api.front_feed_action(api.FeedActionIn(companyId=uid, userId="u1", eventId=event_id, action="hide"))
+        assert response["applied"]
+
+    params = {"company_id": uid, "user_id": "u1", "period": "30d", "scope": "company"}
+    ordinary = api.feed(**params)
+    ordinary_by_id = {item["id"]: item for item in ordinary}
+    assert set(ordinary_by_id) == {visible.event_id}
+    assert "excluded" not in ordinary_by_id[visible.event_id]
+
+    opt_in = api.feed(**params, include_hidden=True)
+    by_id = {item["id"]: item for item in opt_in}
+    assert set(by_id) == {visible.event_id, hidden_low.event_id, hidden_no_card.event_id}
+    assert by_id[visible.event_id]["excluded"] is False
+    assert by_id[hidden_low.event_id]["excluded"] is True
+    assert by_id[hidden_low.event_id]["hiddenByProfile"] is True
+    assert by_id[hidden_low.event_id]["status"] == "high_risk"
+    assert by_id[hidden_low.event_id]["cardId"] == f"card_{hidden_low.event_id}_{uid}"
+    assert by_id[hidden_low.event_id]["rank"] is None and by_id[hidden_low.event_id]["rankRaw"] == 0.0
+    assert by_id[hidden_no_card.event_id]["excluded"] is True
+    assert by_id[hidden_no_card.event_id]["cardId"] is None
+    assert by_id[hidden_no_card.event_id]["status"] == "not_analyzed"
+    assert by_id[hidden_no_card.event_id]["rank"] is None and by_id[hidden_no_card.event_id]["rankRaw"] == 0.0
+    assert hidden_no_card.event_id not in match_calls
+    assert by_id[visible.event_id]["storyId"] is not None
+    assert by_id[visible.event_id]["storyId"] == by_id[hidden_low.event_id]["storyId"]
+    assert all(item["id"] != hidden_low.event_id for item in by_id[visible.event_id]["sameEvent"])
+    assert hidden_old.event_id not in by_id
+
+    status_filtered = api.feed(**params, include_hidden=True, status="high_risk")
+    assert [item["id"] for item in status_filtered] == [hidden_low.event_id]
+    other_user = api.feed(**{**params, "user_id": "u2"}, include_hidden=True)
+    assert all(item["excluded"] is False for item in other_user)
+    assert not {hidden_low.event_id, hidden_no_card.event_id} & {item["id"] for item in other_user}
+
+    feed_params = {param["name"]: param for param in api.app.openapi()["paths"]["/v1/feed"]["get"]["parameters"]}
+    assert feed_params["include_hidden"]["schema"] == {"type": "boolean", "default": False, "title": "Include Hidden"}
+
+
 def test_rebuild_without_model_keeps_model_card(monkeypatch):
     """После дедлайна пересборка (вход, «отчёт за период», смена контекста) не заменяет карточку модели карточкой
     правил; с новым уточнением пользователя — заменяет, потому что прежняя карточка ему уже не отвечает."""

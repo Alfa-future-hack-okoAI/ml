@@ -854,7 +854,8 @@ def status_label(status: str, level: str | None) -> str:
 
 
 def feed(company_id: str, p: Profile, period: str = "24h", scope: str = "company", status: str = "all",
-         sort_by: str = "rank", collapse: bool = True, include_story: bool = False) -> list[dict]:
+         sort_by: str = "rank", collapse: bool = True, include_story: bool = False,
+         include_hidden: bool = False) -> list[dict]:
     """Лента новостей с меткой для компании.
 
     scope=company — связанные новости с баллом ≥ MIN_MATCH_SCORE;
@@ -864,38 +865,52 @@ def feed(company_id: str, p: Profile, period: str = "24h", scope: str = "company
     status: high_risk / opportunity / unaccounted (карточка есть, правила шаблонов не сработали) /
     not_analyzed (карточки для компании ещё нет: её строят по запросу company.ai-preparation.requested).
     collapse — пересказы одного события (alfa_ml/stories.py) сворачиваются под главный элемент в sameEvent.
+    include_hidden — вручную скрытые новости добавляются с excluded=true вне порога связи и свёртки сюжетов.
     """
     hours = PERIOD_HOURS.get(period, 24)
     cards = {c.event_id: c for c in store.cards(company_id, hours)}
     company = data.context(company_id)[0] if scope == "company" else None
     out = []
+    excluded = []
     arts = store.articles(hours, 1)
     story = stories.group(arts) if collapse or include_story else {}
     for a in arts:
-        if a.event_id in p.hidden_events:             # пользователь скрыл новость из ленты («Скрыть из ленты»)
+        explicitly_hidden = a.event_id in p.hidden_events
+        if explicitly_hidden and not include_hidden:  # обычная лента по-прежнему скрывает эту новость
             continue
         c = cards.get(a.event_id)
-        if c and c.score < config.MIN_MATCH_SCORE:
+        if c and c.score < config.MIN_MATCH_SCORE and not explicitly_hidden:
             if scope == "company":
                 continue
             c = None  # scope=all may show the article, but not rank or link its ineligible card
-        score = c.score if c else (pl.match(a, company_id, company).score if company and a.templates else 0.0)
-        if scope == "company" and not c and score < config.MIN_MATCH_SCORE:
+        score = (c.score if c else 0.0) if explicitly_hidden else (
+            c.score if c else (pl.match(a, company_id, company).score if company and a.templates else 0.0))
+        if scope == "company" and not c and score < config.MIN_MATCH_SCORE and not explicitly_hidden:
             continue
-        v = view(c, p) if c else None
+        v = view(c, p) if c and not explicitly_hidden else None
         st = c.status if c else "not_analyzed"
-        out.append({"id": a.event_id, "type": "news", "title": a.title, "source": a.source, "sourceLogo": None,
-                    "imageUrl": None, "url": a.url,
-                    "publishedAt": a.published_at.isoformat() if a.published_at else None,
-                    "status": st, "statusLabel": status_label(st, c.level if c else None), "level": c.level if c else None,
-                    "rank": points(v.rank) if v else None, "rankRaw": v.rank if v else 0.0,
-                    "matchScore": round(score, 3), "cardId": c.card_id if c else None,
-                    "hiddenByProfile": bool(c and not v), "pinned": a.event_id in p.pinned_events,
-                    "importance": a.importance, "parsedBy": a.parsed_by, "notice": a.parse_note,
-                    "modality": a.modality,
-                    "storyId": story.get(a.news_id, {}).get("story_id"), "sameEventWhy": story.get(a.news_id, {}).get("why")})
+        item = {"id": a.event_id, "type": "news", "title": a.title, "source": a.source, "sourceLogo": None,
+                "imageUrl": None, "url": a.url,
+                "publishedAt": a.published_at.isoformat() if a.published_at else None,
+                "status": st, "statusLabel": status_label(st, c.level if c else None), "level": c.level if c else None,
+                "rank": points(v.rank) if v else None, "rankRaw": v.rank if v else 0.0,
+                "matchScore": round(score, 3), "cardId": c.card_id if c else None,
+                "hiddenByProfile": explicitly_hidden or bool(c and not v), "pinned": a.event_id in p.pinned_events,
+                "importance": a.importance, "parsedBy": a.parsed_by, "notice": a.parse_note,
+                "modality": a.modality,
+                "storyId": story.get(a.news_id, {}).get("story_id"), "sameEventWhy": story.get(a.news_id, {}).get("why")}
+        if include_hidden:
+            item["excluded"] = explicitly_hidden
+        if explicitly_hidden:
+            excluded.append(item)
+        else:
+            out.append(item)
     if collapse:
         out = _collapse(out)
+        for item in excluded:
+            item["sameEvent"] = []
+            item.pop("sameEventWhy", None)
+    out.extend(excluded)
     if status != "all":
         out = [x for x in out if x["status"] == status]
     out.sort(key=(lambda x: x["publishedAt"] or "") if sort_by == "publishedAt" else
