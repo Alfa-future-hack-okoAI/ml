@@ -284,34 +284,37 @@ def _prepare(ev: AiPreparationRequested) -> tuple[dict, dict | None]:
     ):
         res = None
     if res is None:
-        cards, reason = [], None
-        failure_code = "MODEL_UNAVAILABLE"
-        for m, a in chosen:
+        def prepare_card(item):
+            _, a = item
             old = store.card(f"card_{a.event_id}_{uid}")
             if _reusable(old, ctx_version):
-                cards.append(old)
-                continue
-            if not _budget_left():
-                failure_code = "BUDGET_EXHAUSTED"
-                reason = "дневной бюджет LLM исчерпан — построены не все карточки"
-                break
-            try:
-                card = pl.build_card(a, uid, instruction=old.instruction if old else None, prev=old)
-            except llm.LLMError as e:          # обрыв провайдера или replay без ключа: отдаём то, что уже есть
-                reason = f"модель недоступна — построены не все карточки ({str(e)[:120]})"
-                break
-            store.save_card(card, a.published_at)
-            cards.append(card)
+                card = old
+            else:
+                if not _budget_left():
+                    return None, ("BUDGET_EXHAUSTED", "дневной бюджет LLM исчерпан — построены не все карточки")
+                try:
+                    card = pl.build_card(a, uid, instruction=old.instruction if old else None, prev=old)
+                except llm.LLMError as e:          # обрыв провайдера или replay без ключа: сохраняем остальные карточки
+                    return None, ("MODEL_UNAVAILABLE",
+                                  f"модель недоступна — построены не все карточки ({str(e)[:120]})")
+                store.save_card(card, a.published_at)
+            if roles.get(card, p) is None:
+                roles.build(card, p)
+            return card, None
+
+        with ThreadPoolExecutor(max_workers=5) as ex:
+            outcomes = list(ex.map(prepare_card, chosen))
+        cards = [card for card, _ in outcomes if card is not None]
+        failure = next((failure for _, failure in outcomes if failure is not None), None)
+        reason = failure[1] if failure else None
         if chosen and not cards:
+            failure_code = failure[0] if failure else "MODEL_UNAVAILABLE"
             out = _finished(ev, error={"code": failure_code, "retryable": True,
                                        "message": reason or "Карточки не построены"})
             store.save_response(ev.request_id, out)
             return out, None
         if not chosen:
             reason = f"за {ev.selection.lookback_hours} ч нет новостей, связанных с компанией (порог связи {config.MIN_MATCH_SCORE})"
-        for c in cards:                       # роль известна из события — надстройка сразу, к первому показу
-            if roles.get(c, p) is None:
-                roles.build(c, p)
         # неполный результат (кончился бюджет, модель недоступна) не кэшируем по ключу: иначе тот же запрос
         # получал бы недостроенный набор и после возвращения модели — пока не сменится набор новостей
         partial = len(cards) < len(chosen)
@@ -716,7 +719,7 @@ def regenerate(company_id: str, p: Profile, period: str = "24h", max_news: int =
             return
         store.save_card(card, a.published_at)
 
-    with ThreadPoolExecutor(3) as ex:
+    with ThreadPoolExecutor(max_workers=5) as ex:
         list(ex.map(one, todo))
     return summary(company_id, p, period)
 
