@@ -347,6 +347,24 @@ def test_stories_merge_retelling_with_incomplete_table():
     assert "c" not in g and "d" not in g
 
 
+def test_stories_do_not_merge_opposite_price_moves_through_incomplete_table():
+    from alfa_ml import stories
+
+    arts = [
+        _art("partial", "Нефть Brent изменилась в цене на биржевых торгах", 0,
+             "commodities", {"commodity": "нефть"}, ("Brent",)),
+        _art("up", "Котировки нефти Brent выросли на биржевых торгах после новостей о поставках", 1,
+             "commodities", {"commodity": "нефть", "price_move": "up"}, ("Brent",)),
+        _art("down", "Нефть Brent подешевела на биржевых торгах из-за снижения спроса", 2,
+             "commodities", {"commodity": "нефть", "price_move": "down"}, ("Brent",)),
+    ]
+    assert stories.same_event(arts[0], arts[1])
+    assert stories.same_event(arts[0], arts[2])
+    grouped = stories.group(arts)
+    assert grouped["up"]["story_id"] == "partial"
+    assert "down" not in grouped
+
+
 def test_feedback_counts_in_quality_report():
     from fastapi.testclient import TestClient
 

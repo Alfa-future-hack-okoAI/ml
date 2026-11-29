@@ -2,8 +2,9 @@
 
 Одно событие = общий главный шаблон новости + совпали ключевые поля его таблицы (story_key в YAML шаблона:
 у ставки — «14 %, без изменения, сохранена») + публикации не дальше STORY_WINDOW_H друг от друга + общих слов
-не меньше MIN_WORDS + есть общий участник, если сущности извлечены у обеих. Пустое ключевое поле («не указано») не совпадает ни с чем. У шаблона без story_key сюжет —
-только почти одинаковый текст (TEXT_ONLY). Решение объяснимо: why у пары — какие поля совпали и сходство текста.
+не меньше MIN_WORDS + есть общий участник, если сущности извлечены у обеих. Заполненные ключевые поля всех новостей
+сюжета должны быть согласованы. У шаблона без story_key сюжет — только похожий текст (TEXT_ONLY).
+Решение объяснимо: why у пары — какие поля совпали и сходство текста.
 """
 import re
 from collections import Counter
@@ -81,6 +82,10 @@ def _terms(article: ProcessedArticle) -> _StoryTerms:
                        article.published_at)
 
 
+def _compatible_keys(a: tuple, b: tuple) -> bool:
+    return all(x is None or y is None or x == y for x, y in zip(a, b))
+
+
 def _compare(a: _StoryTerms, b: _StoryTerms, df: Counter | None) -> str | None:
     if a.modality != b.modality and (a.modality in ("forecast", "rumor") or b.modality in ("forecast", "rumor")):
         return None
@@ -105,7 +110,7 @@ def _compare(a: _StoryTerms, b: _StoryTerms, df: Counter | None) -> str | None:
         return None
     if ((sa[1] == () or sb[1] == ()) and a.partial and b.partial and ea & eb and j >= MIN_WORDS
             and a.at and b.at and abs(a.at - b.at) <= timedelta(hours=PARTIAL_WINDOW_H)
-            and all(x is None or y is None or x == y for x, y in zip(a.partial, b.partial))):
+            and _compatible_keys(a.partial, b.partial)):
         filled = [f"{k}={x if x is not None else y}" for k, x, y in zip(tpl.load_all()[sa[0]].story_key, a.partial, b.partial)
                   if (x if x is not None else y) is not None]
         return (f"шаблон {sa[0]}: таблица неполная, извлечённое не противоречит ({', '.join(filled) or 'полей нет'}); "
@@ -132,6 +137,7 @@ def group(arts: list[ProcessedArticle]) -> dict[str, dict]:
     parent = {a.news_id: a.news_id for a in arts}
     why = {}
     terms = {a.news_id: _terms(a) for a in arts}
+    group_keys = {nid: term.partial for nid, term in terms.items()}
     by_template: dict[str, list[ProcessedArticle]] = {}
     for a in arts:
         if key := terms[a.news_id].signature:
@@ -160,6 +166,12 @@ def group(arts: list[ProcessedArticle]) -> dict[str, dict]:
                                         or not _compare(terms[ra], terms[b.news_id], df)):
                     continue
                 first, other = sorted((ra, rb), key=order.get)
+                first_key, other_key = group_keys[first], group_keys[other]
+                if first_key is not None and other_key is not None:
+                    # Первая публикация может быть неполной, поэтому сверяем всё, что известно о двух сюжетах.
+                    if not _compatible_keys(first_key, other_key):
+                        continue
+                    group_keys[first] = tuple(x if x is not None else y for x, y in zip(first_key, other_key))
                 parent[other] = first
                 why.setdefault(b.news_id, reason)
     roots = {root(x) for x in why}
