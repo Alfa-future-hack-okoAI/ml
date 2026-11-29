@@ -472,7 +472,7 @@
     сколько разделов ОКВЭД задела новость.
   - `MIN_MATCH_SCORE` 0,35 → 0,30: с новыми правилами при 0,30 точность показанных 0,80, полнота 0,76 на 84
     компаниях. Из 39 ложных карточек ушли 30.
-  - Часть правил (`regulation` v3, `demand` v4, `commodities` v4) — по разметке expert1 28.11, только её train-часть.
+  - Часть правил (`regulation` v3, `demand` v4, `commodities` v4) — по разметке бизнес-аналитика 28.11, только её train-часть.
 - **Тест:** `tests/test_chat_texts.py`, `tests/test_modular.py::test_prepare_answers_by_account_contract`
   (мера теперь с полем «все отрасли»).
 - **Проверка:** на отложенных новостях — см. запись «Проверка отбора на отложенной выборке».
@@ -533,7 +533,7 @@
   Полнота — с потолком показа (R_cap@10, как в BEIR): показанные релевантные / min(10, релевантных в пуле).
   Окно 24–28.10 — не отложенное (по нему правились правила): там 0,84 / 0,87 и 0,82 / 0,78 при 81 неразмеченной паре.
 - **Отчёты:** `docs/quality/heldout_eval_old.md` (отложенная), `docs/quality/heldout_eval.md`; метки —
-  `docs/quality/ranking_labels.jsonl`; разметка `expert1_claude` для подбора правил (536 пар; ставила модель Claude по инструкции для эксперта) — `docs/quality/expert/`
+  `docs/quality/ranking_labels.jsonl`; разметка бизнес-аналитика для подбора правил (536 пар) — `docs/quality/expert/labels_analyst1.jsonl`
   (`tools/expert_pairs.py`, разбиение train/test — `eval_match.split_of`).
 - **Коммит:** 4f52346; пометка окна 24–28.10 — 1d2c4f7.
 

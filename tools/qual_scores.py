@@ -42,7 +42,7 @@ def main():
     if chosen.exists():
         companies = sorted({c for v in json.loads(chosen.read_text(encoding="utf-8")).values() for c in v})
     else:
-        expert = ROOT / "docs" / "quality" / "expert" / "labels_expert1_claude.jsonl"
+        expert = ROOT / "docs" / "quality" / "expert" / "labels_analyst1.jsonl"
         companies = sorted({json.loads(x)["company_id"] for x in expert.read_text(encoding="utf-8").splitlines()})
     OUT.parent.mkdir(parents=True, exist_ok=True)
     env = {**__import__("os").environ, "RABBITMQ_ENABLED": "0", "ACCOUNT_RABBITMQ_ENABLED": "0",

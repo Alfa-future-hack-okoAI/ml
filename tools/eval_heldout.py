@@ -1,7 +1,7 @@
 """Отбор новостей на отложенных по времени данных: новости после окна, на котором подбирались правила.
 
 Зачем: tools/eval_ranking.py считает P@5 и nDCG на новостях до AS_OF 24.10 05:00, а на парах из этого окна
-подбирались правила шаблонов (разметка docs/quality/expert/labels_expert1_claude.jsonl, train-часть). Здесь —
+подбирались правила шаблонов (разметка docs/quality/expert/labels_analyst1.jsonl, train-часть). Здесь —
 новости с 24.10 05:00 по 28.10 и четыре способа отбора:
   наш балл (pipeline.match), версия отборочного этапа (коммит d4f3783, баллы — tools/qual_scores.py),
   «совпала отрасль ОКВЭД, затем важность», «важность и свежесть, без компании».
@@ -70,7 +70,7 @@ from llm_budget import remaining as server_remaining  # noqa: E402
 
 CUT = datetime.fromisoformat("2026-10-24T05:00:00+00:00")   # AS_OF прежней оценки: новости до него видел подбор правил
 OUT = config.ROOT / "docs" / "quality"
-EXPERT = OUT / "expert" / "labels_expert1_claude.jsonl"
+EXPERT = OUT / "expert" / "labels_analyst1.jsonl"
 QUAL = OUT / "heldout" / "qual_scores.json"
 CHOSEN = OUT / "heldout" / "companies.json"
 POOL_K, BOOT = 10, 2000

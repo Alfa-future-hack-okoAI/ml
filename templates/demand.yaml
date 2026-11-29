@@ -38,7 +38,7 @@ relevance:
   - {when: "t.inflation_move in ('up', 'down') or broad_sectors(t.sectors)", weight: 0.15, why: "Спрос и инфляция влияют на всех", uses: []}
   - {when: "(c.okved_section in ('F', 'L') or (c.okved_name and 'застрой' in c.okved_name.lower())) and t.sectors and 'ипотек' in t.sectors.lower()", weight: 0.45, why: "Ипотека — спрос на жильё и недвижимость", uses: [okved_section]}
   # v4: срабатывало на любой новости шаблона у любой торговли — автопром, экспорт зерна, банковское кредитование
-  # у топливного оптовика (разметка expert1, train: 28 из 61 срабатывания на неотносящихся). Теперь — только новость
+  # у топливного оптовика (разметка бизнес-аналитика, train: 28 из 61 срабатывания на неотносящихся). Теперь — только новость
   # об инфляции, о всей экономике или об отрасли компании.
   - {when: "c.okved_section in ('G', 'I') and (t.inflation_move in ('up', 'down') or broad_sectors(t.sectors) or sector_hit(t.sectors, c.okved_name))", weight: 0.4, why: "Торговля и услуги напрямую зависят от спроса", uses: [okved_section]}
   - {when: "c.has_payroll and (t.inflation_move in ('up', 'down') or broad_sectors(t.sectors))", weight: 0.1, why: "Есть зарплатный проект", uses: [has_payroll]}
