@@ -37,6 +37,7 @@ create table if not exists legacy_result_summaries (
 );
 create table if not exists chat_turns (conv text, ts text, role text, content text);
 create table if not exists digests (key text primary key, json text, ts text);
+create table if not exists news_attempts (event_id text primary key, n int not null);
 create index if not exists chat_turns_conv on chat_turns (conv, ts);
 """)
 try:   # момент события Account, с которым пришёл контекст: старое событие не перезаписывает новый контекст
@@ -83,6 +84,13 @@ def mark(event_id: str, news_id: str, status: str, error: str | None = None):
     with _lock:
         _db.execute("insert or replace into events values (?,?,?,?,?)", (event_id, news_id, status, error, _now()))
         _db.commit()
+
+
+def news_attempt(event_id: str) -> int:
+    """Номер неудачной попытки обработать новость (1, 2, …): после временного сбоя она возвращается в очередь."""
+    with _lock, _db:
+        _db.execute("insert into news_attempts values (?, 1) on conflict(event_id) do update set n=n+1", (event_id,))
+        return _db.execute("select n from news_attempts where event_id=?", (event_id,)).fetchone()[0]
 
 
 def pending_news_publication(event_id: str) -> tuple[str, str] | None:

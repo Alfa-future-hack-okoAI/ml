@@ -143,3 +143,41 @@ def test_manual_news_is_checked_before_model():
     r = c.post("/v1/news", json={"title": "Банк России сохранил ставку", "content": "Текст новости о ставке.",
                                  "company_ids": [f"U_{i}" for i in range(11)]})
     assert r.status_code == 422
+
+
+def test_transient_processing_error_requeues_news(monkeypatch):
+    """Временный сбой обработки: сообщение возвращается в очередь, а не подтверждается без результата."""
+    calls = []
+
+    def flaky(news, event_id):
+        calls.append(event_id)
+        if len(calls) == 1:
+            raise RuntimeError("database is locked")
+        store.save_article(pipeline.rules_article(news, reason="fixture"))
+        return {"cards": []}
+
+    async def skip_delay(*_):
+        pass
+
+    monkeypatch.setattr(service, "handle_news", flaky)
+    monkeypatch.setattr(consumer.asyncio, "sleep", skip_delay)
+    raw, ex = _event(_news(id="n-flaky"), "e-flaky"), _Exchange()
+    first = _Msg(raw)
+    asyncio.run(consumer._news(first, ex))
+    assert first.requeued and not first.acked and not ex.sent and not store.seen("e-flaky")
+    second = _Msg(raw)
+    asyncio.run(consumer._news(second, ex))
+    assert second.acked and ex.sent[0]["article"]["news_id"] == "n-flaky" and store.seen("e-flaky")
+
+
+def test_persistent_processing_error_stops_after_limit(monkeypatch):
+    async def skip_delay(*_):
+        pass
+
+    monkeypatch.setattr(service, "handle_news", lambda *a, **k: (_ for _ in ()).throw(ValueError("битые данные")))
+    monkeypatch.setattr(consumer.asyncio, "sleep", skip_delay)
+    raw = _event(_news(id="n-poison"), "e-poison")
+    msgs = [_Msg(raw) for _ in range(consumer.NEWS_MAX_ATTEMPTS)]
+    for m in msgs:
+        asyncio.run(consumer._news(m, _Exchange()))
+    assert all(m.requeued for m in msgs[:-1]) and msgs[-1].acked and not msgs[-1].requeued
