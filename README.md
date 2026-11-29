@@ -10,16 +10,26 @@ uv run python -X utf8 -m pytest -q tests             # 159 офлайн-тест
 
 **Без ключа** (после дедлайна ключ отключают) сервис стартует в режиме replay: карточки, разборы новостей и ответы моделей, полученные вживую, берутся из `snapshot/`, окно ленты считается от самой свежей новости с карточкой. Новые новости разбираются по ключевым словам, новые карточки собираются правилами (`generated_by: rules`: факты и позиция банка — дословные цитаты, последствия не оцениваются), чат отвечает поиском по источникам с пометкой. Готовую карточку модели пересборка без модели не затирает. CSV организаторов нужны в `От организаторов данные для участников/` (или `DATA_DIR`).
 
+## Локальный запуск через Docker
+
+Нужен Docker с Compose v2. Для расчётов по данным компании укажите в локальном `.env` путь `DATA_HOST_DIR` к каталогу с тремя CSV организаторов. При раскладке полного проекта это `../Account-Service/fixtures/source`. На первом запуске настройки можно скопировать из `.env.example`.
+
+Для автономной проверки очистите значение из примера, чтобы в `.env` осталось `LLM_API_KEY=`, и задайте `RABBITMQ_ENABLED=0`. Сервис откроет сохранённый снимок в режиме `replay`. Из корня ML выполните:
+
 ```bash
-docker compose up -d --build                         # без .env — replay; проверка: curl localhost:8090/health
-curl "localhost:8090/api/news/feed?companyId=U_26030&period=7d"
+docker compose up -d --build
+docker compose logs --tail 30 ml
+curl -f http://localhost:8090/health
+curl -f "http://localhost:8090/api/news/feed?companyId=U_26030&period=7d"
 ```
+
+Когда сервис готов, `/health` возвращает `llm_mode: replay`. Схемы и примеры запросов доступны в [локальном Swagger](http://localhost:8090/docs). Остановка — `docker compose stop`. Чтобы принимать новые события, включите `RABBITMQ_ENABLED=1` и запустите брокеры News Collector и Account с адресами из `RABBITMQ_DOCKER_URL` и `ACCOUNT_RABBITMQ_DOCKER_URL`. [Полный стенд с интерфейсом](https://github.com/Alfa-future-hack-okoAI/Docs/blob/main-final/docs/local-development.md#весь-проект-с-нуля-через-docker)
 
 ## Весь продукт: где работает ML
 
 ML-сервис — одна из частей «ОкоAI». Он работает в двух сборках.
 
-- **Серверный стенд** на Cloud.ru, [Deployment](https://github.com/Alfa-future-hack-okoAI/Deployment). Образ ML собирает CI этого репозитория после слияния в `main-final` и выкладывает сам ([ci/DEPLOYMENT.md](ci/DEPLOYMENT.md)). Здесь ML получает события Account и новости через RabbitMQ. Готовые карточки забирает Business-Impact-Service и отдаёт интерфейсу; вопросы чата передаёт Insight-Service. Swagger ML: <https://api.alfa-future-hack-okoai.ru/api/ml-service/docs>.
+- **Серверный стенд** на Cloud.ru, [Deployment](https://github.com/Alfa-future-hack-okoAI/Deployment). Образ ML собирает CI этого репозитория после слияния в `main-final` и выкладывает сам ([ci/DEPLOYMENT.md](ci/DEPLOYMENT.md)). Здесь ML получает события Account и новости через RabbitMQ. Готовые карточки забирает Business-Impact-Service и отдаёт интерфейсу; вопросы чата передаёт Insight-Service. На финальном домене ML доступен сервисам по внутренней сети. Для просмотра его Swagger используйте локальный запуск выше.
 - **Демосборка** [product](https://github.com/Alfa-future-hack-okoAI/product), ветка `main-final`: фронтенд обращается к Business-Impact-Service и Insight-Service, а не к ML ([как данные доходят до экрана](docs/INTEGRATION.md#как-данные-ml-доходят-до-экрана)). Вход — телефон и пароль демо-пользователя Account-Service. В снимке есть карточки для компаний пользователей `F_15022`, `F_25423`, `F_82640`, `F_46878`, `F_34348`.
 
 Контракты обеих сборок — в [docs/INTEGRATION.md](docs/INTEGRATION.md), общая документация проекта — в [Docs](https://github.com/Alfa-future-hack-okoAI/Docs).
