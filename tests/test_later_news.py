@@ -60,3 +60,17 @@ def test_later_news_keeps_shared_participant(monkeypatch):
     b = _demand("p2", "ЦБ: потребительская активность ускорилась", T0 + timedelta(days=5), entities=["Банк России"])
     monkeypatch.setattr(store, "articles", lambda **kw: [a, b])
     assert [x.news_id for x, _ in pl.later_candidates(a, T0 + timedelta(days=10))] == ["p2"]
+
+
+def test_later_news_needs_a_shared_topic_beyond_actor_and_boilerplate(monkeypatch):
+    boilerplate = "По итогам отчетного периода ведомство представило статистические данные о динамике показателей " * 6
+    industrial = _demand("ind", "Росстат: промышленное производство выросло в октябре", T0, ["Росстат"])
+    retail = _demand("ret", "Росстат: оборот розницы вырос в октябре", T0 + timedelta(days=3), ["Росстат"])
+    industrial.summary = boilerplate
+    retail.summary = boilerplate
+    relevant = _demand("ind2", "Росстат: промышленное производство ускорило рост", T0 + timedelta(days=5), ["Росстат"])
+
+    monkeypatch.setattr(store, "articles", lambda **kw: [industrial, retail, relevant])
+    got = [x.news_id for x, _ in pl.later_candidates(industrial, T0 + timedelta(days=10))]
+    assert "ret" not in got
+    assert "ind2" in got

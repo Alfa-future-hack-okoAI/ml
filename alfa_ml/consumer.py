@@ -22,7 +22,10 @@ from alfa_ml import config, intake, service, store
 from alfa_ml.contracts import AiPreparationRequested, NewsCollected
 
 log = logging.getLogger("alfa_ml.consumer")
-NEWS_MAX_ATTEMPTS, NEWS_RETRY_DELAY_S = 5, 10   # устойчивая ошибка (битые данные) не крутится в очереди бесконечно
+NEWS_RETRY_TTL_MS = 10_000
+NEWS_HANDOFF_FALLBACK_DELAY_S = 0.25
+CARD_UPDATE_BATCH_SIZE = 20
+CARD_UPDATE_POLL_S, CARD_UPDATE_RETRY_S = 1, 5
 
 
 async def run():
@@ -50,8 +53,11 @@ async def _loop(name: str, setup, *, prefetch_count: int = 1):
             async with conn:
                 ch = await conn.channel(publisher_confirms=True, on_return_raises=name == "news")
                 await ch.set_qos(prefetch_count=prefetch_count)
-                await setup(ch)
-                await asyncio.Future()
+                resource = await setup(ch)
+                if name == "news":
+                    await asyncio.gather(asyncio.Future(), _publish_card_updates(resource))
+                else:
+                    await asyncio.Future()
         except Exception as e:
             log.error("RabbitMQ %s: %s: %s — повтор через 10 с", name, type(e).__name__, e)
             await asyncio.sleep(10)
@@ -62,11 +68,79 @@ async def _news_topology(ch):
     x = await ch.declare_exchange(config.RABBITMQ_EXCHANGE, aio_pika.ExchangeType.TOPIC, durable=True)
     await (await ch.declare_queue(config.RABBITMQ_OUT_QUEUE, durable=True)).bind(x, routing_key=config.RABBITMQ_OUT_KEY)
     q = await ch.declare_queue(config.RABBITMQ_IN_QUEUE, passive=True)   # очередь объявляет News-Collector
-    await q.consume(partial(_news, exchange=x))
+    retry = await ch.declare_queue(config.RABBITMQ_RETRY_QUEUE, durable=True, arguments={
+        "x-queue-type": "quorum", "x-message-ttl": NEWS_RETRY_TTL_MS,
+        "x-dead-letter-exchange": config.RABBITMQ_EXCHANGE,
+        "x-dead-letter-routing-key": config.RABBITMQ_IN_KEY,
+        "x-dead-letter-strategy": "at-least-once", "x-overflow": "reject-publish",
+    })
+    await retry.bind(x, routing_key=config.RABBITMQ_RETRY_KEY)
+    await q.consume(partial(_news, exchange=x, retry_exchange=x))
     log.info("слушаю %s", config.RABBITMQ_IN_QUEUE)
+    return x
 
 
-async def _news(msg: aio_pika.IncomingMessage, exchange):
+async def _handoff_news_retry(msg: aio_pika.IncomingMessage, ev: NewsCollected, exchange, attempt: int):
+    """Handoff to the durable delayed queue before ACK; fake/direct consumers can NACK as a fallback."""
+    if exchange is None:
+        await msg.nack(requeue=True)
+        return False
+    try:
+        confirmation = await exchange.publish(aio_pika.Message(
+            msg.body, content_type=getattr(msg, "content_type", None) or "application/json",
+            content_encoding=getattr(msg, "content_encoding", None) or "utf-8",
+            delivery_mode=aio_pika.DeliveryMode.PERSISTENT, message_id=ev.event_id,
+            correlation_id=getattr(msg, "correlation_id", None), type=getattr(msg, "type", None) or "news.collected",
+            app_id=getattr(msg, "app_id", None) or "news-collector-service",
+            timestamp=getattr(msg, "timestamp", None),
+        ), routing_key=config.RABBITMQ_RETRY_KEY, mandatory=True)
+        if not isinstance(confirmation, Basic.Ack):
+            raise RuntimeError("RabbitMQ did not confirm durable news retry handoff")
+    except Exception as e:
+        log.error("не удалось передать %s в очередь повторов (попытка %s): %s", ev.event_id, attempt, e)
+        await asyncio.sleep(NEWS_HANDOFF_FALLBACK_DELAY_S)
+        await msg.nack(requeue=True)
+        return False
+    await msg.ack()
+    return True
+
+
+async def _publish_card_update_batch(exchange, limit: int = CARD_UPDATE_BATCH_SIZE) -> tuple[int, bool]:
+    """Publish a bounded outbox batch; retain every row without a publisher confirmation."""
+    pending = store.pending_card_updates(limit)
+    published = 0
+    for card_id, version, body in pending:
+        event = json.loads(body)
+        try:
+            confirmation = await exchange.publish(aio_pika.Message(
+                body.encode(), content_type="application/json", content_encoding="utf-8",
+                delivery_mode=aio_pika.DeliveryMode.PERSISTENT, message_id=event["event_id"],
+                type="ml.card.updated", app_id="ml-service",
+            ), routing_key=config.RABBITMQ_CARD_UPDATE_KEY, mandatory=True)
+            if not isinstance(confirmation, Basic.Ack):
+                raise RuntimeError("RabbitMQ did not confirm card update")
+        except Exception as e:
+            log.warning("карточка %s v%s останется в outbox: %s", card_id, version, e)
+            return published, True
+        store.ack_card_update(card_id, version)
+        published += 1
+        await asyncio.sleep(0)  # yield between rows so news handling can continue
+    return published, False
+
+
+async def _publish_card_updates(exchange):
+    """Drain a bounded batch at a time on the existing news connection; failures remain durable for retry."""
+    while True:
+        try:
+            sent, failed = await _publish_card_update_batch(exchange)
+        except Exception:
+            log.exception("ошибка чтения outbox обновлений карточек")
+            failed, sent = True, 0
+        await asyncio.sleep(CARD_UPDATE_RETRY_S if failed else
+                            (0 if sent >= CARD_UPDATE_BATCH_SIZE else CARD_UPDATE_POLL_S))
+
+
+async def _news(msg: aio_pika.IncomingMessage, exchange, retry_exchange=None):
     async with msg.process(requeue=True, ignore_processed=True):
         try:
             ev = NewsCollected(**json.loads(msg.body))
@@ -85,10 +159,14 @@ async def _news(msg: aio_pika.IncomingMessage, exchange):
             return
         pending = store.pending_news_publication(ev.event_id)
         if pending is None:
+            was_interrupted = store.event_status(ev.event_id) == "processing"
+            store.mark(ev.event_id, news.id, "processing")  # durable marker before article/card writes
             try:
                 old = store.article(news.id)
-                # Повтор статьи с новым event_id не требует повторного разбора моделью.
-                duplicate = old is not None and old.parsed_by == "llm"
+                # Повтор статьи с новым event_id не требует повторного разбора моделью. Если этот же event_id
+                # падал или процесс завершился после частичной записи, обработку нужно завершить повторно.
+                duplicate = (old is not None and old.parsed_by == "llm" and
+                             store.news_attempt_count(ev.event_id) == 0 and not was_interrupted)
                 res = {} if duplicate else await asyncio.to_thread(service.handle_news, news, ev.event_id)
                 article = store.article(news.id)
                 story = await asyncio.to_thread(service.story_of, article) if article else None
@@ -96,17 +174,12 @@ async def _news(msg: aio_pika.IncomingMessage, exchange):
                                    "article": article.model_dump(mode="json") if article else None, "story": story,
                                    "cards": res.get("cards", [])}, ensure_ascii=False)
             except Exception as e:
-                # Сбой может быть временным (база, сеть): сообщение возвращается в очередь. ACK без результата
-                # терял новость — брокер её больше не доставлял, BI не получал news.article.processed.
+                # Очередь News-Collector — durable classic без DLX/delivery-limit. Без контрактного терминального
+                # пути нельзя ACK-нуть событие после произвольного числа ошибок: его заберёт та же очередь.
                 attempt = store.news_attempt(ev.event_id)
-                if attempt < NEWS_MAX_ATTEMPTS:
-                    store.mark(ev.event_id, ev.news.id, "error_retry", f"попытка {attempt}: {str(e)[:480]}")
-                    log.exception("ошибка обработки %s, попытка %s — повтор", ev.event_id, attempt)
-                    await asyncio.sleep(NEWS_RETRY_DELAY_S)
-                    await msg.nack(requeue=True)
-                    return
-                store.mark(ev.event_id, ev.news.id, "error", f"после {attempt} попыток: {str(e)[:480]}")
-                log.exception("ошибка обработки %s после %s попыток — новость пропущена", ev.event_id, attempt)
+                store.mark(ev.event_id, ev.news.id, "error_retry", f"попытка {attempt}: {str(e)[:480]}")
+                log.exception("ошибка обработки %s, попытка %s — отложенный повтор", ev.event_id, attempt)
+                await _handoff_news_retry(msg, ev, retry_exchange, attempt)
                 return
             status = "duplicate" if duplicate else "done"
             store.save_news_publication(ev.event_id, body, status)

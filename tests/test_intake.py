@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 
 from pamqp.commands import Basic
 
-from alfa_ml import consumer, intake, pipeline, service, store
+from alfa_ml import config, consumer, intake, pipeline, service, store
 from alfa_ml.contracts import CollectedNews
 
 NOW = datetime(2026, 11, 24, 12, tzinfo=timezone.utc)
@@ -38,7 +38,7 @@ def test_bad_news_is_rejected_with_reason():
 class _Msg:
     def __init__(self, body: bytes, message_id: str = "m-1"):
         self.body, self.message_id = body, message_id
-        self.acked, self.requeued = False, False
+        self.acked, self.requeued, self.ack_calls = False, False, 0
 
     @asynccontextmanager
     async def process(self, requeue=False, ignore_processed=False):
@@ -48,6 +48,10 @@ class _Msg:
 
     async def nack(self, *, requeue):
         self.requeued = requeue
+
+    async def ack(self):
+        self.ack_calls += 1
+        self.acked = True
 
 
 class _Exchange:
@@ -145,39 +149,126 @@ def test_manual_news_is_checked_before_model():
     assert r.status_code == 422
 
 
-def test_transient_processing_error_requeues_news(monkeypatch):
-    """Временный сбой обработки: сообщение возвращается в очередь, а не подтверждается без результата."""
+def test_transient_processing_retries_after_five_failures_and_eventually_publishes(monkeypatch):
+    """Больше пяти временных сбоев передаются в durable retry queue, затем BI получает результат."""
     calls = []
-
-    def flaky(news, event_id):
-        calls.append(event_id)
-        if len(calls) == 1:
-            raise RuntimeError("database is locked")
-        store.save_article(pipeline.rules_article(news, reason="fixture"))
-        return {"cards": []}
+    retries = []
 
     async def skip_delay(*_):
         pass
+
+    def flaky(news, event_id):
+        calls.append(event_id)
+        if len(calls) <= 5:
+            raise RuntimeError("database is locked")
+        store.save_article(pipeline.rules_article(news, reason="fixture"))
+        return {"cards": ["card-after-retries"]}
+
+    class RetryExchange:
+        async def publish(self, message, routing_key, *, mandatory):
+            retries.append((message, routing_key, mandatory))
+            return Basic.Ack()
 
     monkeypatch.setattr(service, "handle_news", flaky)
     monkeypatch.setattr(consumer.asyncio, "sleep", skip_delay)
     raw, ex = _event(_news(id="n-flaky"), "e-flaky"), _Exchange()
-    first = _Msg(raw)
-    asyncio.run(consumer._news(first, ex))
-    assert first.requeued and not first.acked and not ex.sent and not store.seen("e-flaky")
-    second = _Msg(raw)
-    asyncio.run(consumer._news(second, ex))
-    assert second.acked and ex.sent[0]["article"]["news_id"] == "n-flaky" and store.seen("e-flaky")
+    retry = RetryExchange()
+    messages = [_Msg(raw) for _ in range(6)]
+
+    async def process_retries():
+        for message in messages:
+            await consumer._news(message, ex, retry_exchange=retry)
+
+    asyncio.run(process_retries())
+    assert all(message.acked and not message.requeued for message in messages[:5])
+    assert messages[-1].acked and not messages[-1].requeued
+    assert len(retries) == 5
+    assert all(key == config.RABBITMQ_RETRY_KEY and mandatory for _, key, mandatory in retries)
+    assert all(message.delivery_mode == consumer.aio_pika.DeliveryMode.PERSISTENT for message, _, _ in retries)
+    assert all(json.loads(message.body) == json.loads(raw) for message, _, _ in retries)
+    assert len(calls) == 6 and len(ex.sent) == 1 and store.seen("e-flaky")
+    assert ex.sent[0]["article"]["news_id"] == "n-flaky"
+    assert ex.sent[0]["cards"] == ["card-after-retries"]
 
 
-def test_persistent_processing_error_stops_after_limit(monkeypatch):
+def test_same_event_retry_after_partial_save_reprocesses_and_keeps_cards(monkeypatch):
+    from alfa_ml.contracts import Card
+
+    news, event_id = _news(id="n-partial"), "e-partial"
+    raw, ex = _event(news, event_id), _Exchange()
+    card_id = "card-partial-co"
+    card = Card(card_id=card_id, event_id=news.id, company_id="co-partial", status="high_risk", level="medium",
+                score=0.7, what_happened=[], why_important=[], consequences=[], actions=[], bank_view=[],
+                channels=[], factors=[], sources={}, disclaimer="", trace=[], created_at=NOW)
+    calls = 0
+
+    def fail_after_partial_work(incoming, received_event_id):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            store.save_article(pipeline.rules_article(incoming, reason="fixture").model_copy(update={"parsed_by": "llm"}))
+            store.save_card(card, NOW)
+            raise RuntimeError("temporary failure after article and card writes")
+        assert store.card(card_id) is not None
+        return {"cards": [card_id]}
+
     async def skip_delay(*_):
         pass
 
-    monkeypatch.setattr(service, "handle_news", lambda *a, **k: (_ for _ in ()).throw(ValueError("битые данные")))
+    monkeypatch.setattr(service, "handle_news", fail_after_partial_work)
     monkeypatch.setattr(consumer.asyncio, "sleep", skip_delay)
-    raw = _event(_news(id="n-poison"), "e-poison")
-    msgs = [_Msg(raw) for _ in range(consumer.NEWS_MAX_ATTEMPTS)]
-    for m in msgs:
-        asyncio.run(consumer._news(m, _Exchange()))
-    assert all(m.requeued for m in msgs[:-1]) and msgs[-1].acked and not msgs[-1].requeued
+    first, second = _Msg(raw), _Msg(raw)
+    asyncio.run(consumer._news(first, ex))
+    assert first.requeued and not first.acked and not ex.sent
+    asyncio.run(consumer._news(second, ex))
+    assert calls == 2 and second.acked and store.seen(event_id)
+    assert ex.sent[0]["cards"] == [card_id]
+
+
+def test_redelivery_after_crash_marker_reprocesses_same_event(monkeypatch):
+    news, event_id = _news(id="n-crash"), "e-crash"
+    raw, ex = _event(news, event_id), _Exchange()
+    store.save_article(pipeline.rules_article(news, reason="saved before crash").model_copy(update={"parsed_by": "llm"}))
+    store.mark(event_id, news.id, "processing")
+    calls = []
+
+    def resume(incoming, received_event_id):
+        calls.append(received_event_id)
+        return {"cards": ["card-resumed"]}
+
+    monkeypatch.setattr(service, "handle_news", resume)
+    message = _Msg(raw)
+    asyncio.run(consumer._news(message, ex))
+    assert calls == [event_id] and message.acked
+    assert ex.sent[0]["cards"] == ["card-resumed"]
+
+
+def test_processing_error_remains_requeueable_after_five_failures(monkeypatch):
+    async def skip_delay(*_):
+        pass
+
+    monkeypatch.setattr(service, "handle_news", lambda *a, **k: (_ for _ in ()).throw(ValueError("неразобранная ошибка")))
+    monkeypatch.setattr(consumer.asyncio, "sleep", skip_delay)
+    event_id = "e-persistent"
+    raw = _event(_news(id="n-persistent"), event_id)
+    ex = _Exchange()
+    msgs = [_Msg(raw) for _ in range(7)]
+    for message in msgs:
+        asyncio.run(consumer._news(message, ex))
+    assert all(m.requeued and not m.acked for m in msgs)
+    assert not ex.sent and not store.seen(event_id)
+
+
+def test_retry_handoff_failure_nacks_original_without_ack(monkeypatch):
+    async def skip_delay(*_):
+        pass
+
+    class BrokenExchange:
+        async def publish(self, *args, **kwargs):
+            raise ConnectionError("retry queue unavailable")
+
+    monkeypatch.setattr(service, "handle_news", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("temporary")))
+    monkeypatch.setattr(consumer.asyncio, "sleep", skip_delay)
+    message = _Msg(_event(_news(id="n-handoff"), "e-handoff"))
+    asyncio.run(consumer._news(message, _Exchange(), retry_exchange=BrokenExchange()))
+    assert message.requeued and not message.acked

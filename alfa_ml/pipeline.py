@@ -287,6 +287,18 @@ def rank_key(m: Match, a: ProcessedArticle) -> tuple:
     return -m.score, -a.importance, -(a.published_at.timestamp() if a.published_at else 0), a.event_id
 
 
+def score_factors(factors: list[Factor], a: ProcessedArticle) -> tuple[float, list[Factor]]:
+    """Apply the shared importance and source-reliability scoring to an existing factor set."""
+    factors = list(factors)
+    raw = sum(f.weight for f in factors)
+    tr = reliability.tier(a.source, a.url)
+    if factors and tr["weight"] != 1:
+        factors.append(Factor(name=f"источник: {tr['title']}", weight=0.0,
+                              why=f"Источник новости — {tr['title'].lower()}: балл связи × {tr['weight']:g}"))
+    score = round(min(1.0, raw) * (0.4 + 0.15 * a.importance) * tr["weight"], 3)
+    return score, factors
+
+
 def match(a: ProcessedArticle, uid: str, company: dict | None = None) -> Match:
     c = company or data.context(uid)[0]
     actx = _article_ctx(a, c)
@@ -305,12 +317,7 @@ def match(a: ProcessedArticle, uid: str, company: dict | None = None) -> Match:
                                           source_ids=tpl.source_ids_for(c, b.uses), why=b.why))
             except Exception:
                 continue
-    raw = sum(f.weight for f in factors)
-    tr = reliability.tier(a.source, a.url)       # надёжность источника (reliability.yaml) — множитель, виден фактором
-    if factors and tr["weight"] != 1:
-        factors.append(Factor(name=f"источник: {tr['title']}", weight=0.0,
-                              why=f"Источник новости — {tr['title'].lower()}: балл связи × {tr['weight']:g}"))
-    score = round(min(1.0, raw) * (0.4 + 0.15 * a.importance) * tr["weight"], 3)   # важность новости 1–5 масштабирует связь
+    score, factors = score_factors(factors, a)
     return Match(event_id=a.event_id, company_id=uid, score=score, factors=factors)
 
 
@@ -648,11 +655,6 @@ JARGON = re.compile(r"high_risk|unaccounted|opportunity|\b(?:medium|low|high)\b|
                     re.IGNORECASE)
 
 
-def _entities(a: ProcessedArticle) -> set[str]:
-    from alfa_ml import stories
-    return {e.strip().lower() for e in a.entities} - stories._AGENCIES
-
-
 def later_candidates(a: ProcessedArticle, today: datetime) -> list[tuple[ProcessedArticle, list[str]]]:
     """Поздние новости о том же, что новость a, и общие редкие слова с ней — по ним видно, почему новость взята.
 
@@ -672,7 +674,6 @@ def later_candidates(a: ProcessedArticle, today: datetime) -> list[tuple[Process
     df = Counter(w for x in pool for w in stories._words(x))
     rare_max = max(2, int(LATER_RARE_SHARE * len(pool)))
     mine = {w for w in stories._words(a) if df[w] <= rare_max}
-    mine_entities = _entities(a)
     out = []
     for x in pool:
         if (x.event_id == a.event_id or not x.published_at or x.published_at <= a.published_at or x.importance < 4
@@ -689,11 +690,11 @@ def later_candidates(a: ProcessedArticle, today: datetime) -> list[tuple[Process
             both = [k for k in text_keys if mine_tab.get(k) and x_tab.get(k)]
             if any(not sector_hit(mine_tab[k], x_tab[k]) for k in both):
                 continue
-            # Совпадения шаблона мало: у demand нет текстовых ключей, и к карточке о гостиницах приходила новость
-            # о продажах электромобилей. Нужен общий предмет, общий участник или LATER_MIN_RARE общих редких слов.
-            if not both and not (mine_entities & _entities(x)) and len(shared) < LATER_MIN_RARE:
+            # Совпадения шаблона и участника мало: у demand к гостиницам приходили продажи электромобилей. Нужна
+            # предметная опора в заголовке или совпавшем текстовом ключе; редкие слова summary могут быть boilerplate.
+            if not (both or stories.topic_evidence(a, x)):
                 continue
-        elif len(shared) < LATER_MIN_RARE:
+        elif len(shared) < LATER_MIN_RARE or not stories.topic_evidence(a, x):
             continue
         out.append((x, shared))
     return sorted(out, key=lambda p: -p[0].published_at.timestamp())[:LATER_NEWS_MAX]

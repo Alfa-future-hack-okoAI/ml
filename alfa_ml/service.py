@@ -19,7 +19,8 @@ import yaml
 from alfa_ml import config, data, features, llm, roles, sources, stories, store
 from alfa_ml import pipeline as pl
 from alfa_ml import templates as tpl
-from alfa_ml.contracts import AiPreparationRequested, Card, CollectedNews, ProcessedArticle, Profile, ProfileView, Selection, Sentence
+from alfa_ml.contracts import (AiPreparationRequested, Card, CollectedNews, Factor, ProcessedArticle, Profile,
+                               ProfileView, Selection, Sentence)
 
 log = logging.getLogger("alfa_ml")
 LEVELS = {"low": 1, "medium": 2, "high": 3}
@@ -86,7 +87,7 @@ def pipeline_version() -> str:
     return f"ml-{PIPELINE_CODE_VERSION}+{h.hexdigest()[:12]}"
 
 
-PIPELINE_CODE_VERSION = "0.4"
+PIPELINE_CODE_VERSION = "0.5"
 
 
 def _finished(ev: AiPreparationRequested, result: dict | None = None, error: dict | None = None) -> dict:
@@ -263,7 +264,11 @@ def _prepare(ev: AiPreparationRequested) -> tuple[dict, dict | None]:
     uid = ev.company_id
     if not store.save_company(ev.company_id, co.get("external_id"), ev.context_version, data.raw_from_event(ev.context),
                               ev.occurred_at):
-        log.info("контекст из запроса %s старше сохранённого — анализ по сохранённому", ev.request_id)
+        log.info("контекст запроса %s устарел или не упорядочивается относительно сохранённого", ev.request_id)
+        out = _finished(ev, error={"code": "STALE_CONTEXT", "retryable": False,
+                                   "message": "Контекст запроса устарел или не может быть безопасно упорядочен"})
+        store.save_response(ev.request_id, out)
+        return out, None
     company, ctx_version = data.context(uid)[0], data.context_version(uid)
     if ev.selection.refresh_only:
         return _save_preparation_result(ev, f"daily:{ev.request_id}", ctx_version, "n0", pipeline_version(),
@@ -482,7 +487,9 @@ def view(card: Card, p: Profile) -> ProfileView | None:
 
 
 def feed_views(company_id: str, p: Profile, hours: int) -> list[ProfileView]:
-    vs = [v for c in store.cards(company_id, hours) if (v := view(c, p))]
+    # Pins change ordering only after eligibility; they do not make a below-threshold company match rankable.
+    vs = [v for c in store.cards(company_id, hours)
+          if c.score >= config.MIN_MATCH_SCORE and (v := view(c, p))]
     return sorted(vs, key=lambda v: -v.rank)
 
 
@@ -736,47 +743,98 @@ def _channel_template_version(ch) -> tuple[str, int] | None:
     return None
 
 
+def _saved_user_factors(card: Card, article: ProcessedArticle, company: dict) -> list[Factor]:
+    """Keep prior confidence-weighted custom factors only when their current scoped rule still fires on saved values."""
+    known = tpl.load_all()
+    tables: dict[str, dict[str, object]] = {}
+    for value in card.event_table:
+        tables.setdefault(value.template_id, {})[value.name] = value.value
+    candidates = []
+    for old in card.factors:
+        template_id, sep, why = old.name.partition(": ")
+        template = known.get(template_id)
+        if not sep or not template or template.author == "team" or not tpl.applies(template, company):
+            continue
+        boost = next((b for b in template.relevance if b.why == why), None)
+        if boost is None:
+            continue
+        candidates.append((old, template_id, boost))
+    if not candidates:
+        return []
+    article_context = pl._article_ctx(article, company)
+    factors = []
+    for old, template_id, boost in candidates:
+        template = known[template_id]
+        try:
+            if not tpl.evaluate(boost.when, company, tables.get(template_id, {}), {}, article_context):
+                continue
+        except Exception:
+            continue
+        factors.append(Factor(name=old.name, weight=old.weight,
+                              source_ids=tpl.source_ids_for(company, boost.uses), why=boost.why))
+    return factors
+
+
+def _refresh_match(card: Card, article: ProcessedArticle, company: dict):
+    """Recompute team relevance, retaining valid saved custom weights whose extraction confidence is not stored."""
+    matched = pl.match(article, card.company_id, company)
+    factors = [f for f in matched.factors if not f.name.startswith("источник:")]
+    factors.extend(_saved_user_factors(card, article, company))
+    score, factors = pl.score_factors(factors, article)
+    return matched.model_copy(update={"score": score, "factors": factors})
+
+
 def refresh_rule_status() -> int:
-    """Готовые карточки — по новой версии командных правил, без модели: каналы шаблона, версия которого сменилась,
-    пересчитываются, остальные остаются как были; статус и уровень — по сильнейшему каналу, как в build_card.
-    Карточки переиспользуются по версии контекста компании, поэтому правка правил иначе дошла бы только до новых
-    карточек (прогон 28.11: суженные правила «Высокого риска»). Возвращает число изменённых карточек."""
-    known = {template.id: template.version for template in tpl.team_templates()}
+    """Refresh active-context relevance and stale rule channels without calling a generation or extraction model.
+
+    A card keeps its historical context and provenance when the company's active context has moved on. Existing v2+
+    current cards are also seeded into the transactional publisher outbox once per database, even if no rule changed.
+    """
+    store.seed_card_update_outbox()
+    known = tpl.load_all()
     companies, changed = {}, 0
     for c in store.all_cards():
-        stale = {tv[0] for ch in c.channels if (tv := _channel_template_version(ch))
-                 and tv[0] in known and known[tv[0]] > tv[1]}
-        if not stale:
-            continue
         try:
             a = store.article(c.event_id)
             if not a:
                 continue
             if c.company_id not in companies:
-                companies[c.company_id] = data.context(c.company_id)[:2]
-            company, company_sources = companies[c.company_id]
-            fresh = pl.channels(a, c.company_id, company)
-            # Балл и факторы — по тем же новым правилам: иначе лента ранжировала по старому баллу
-            # (1,092 при новом расчёте 0) карточку, которая по новой версии ниже порога.
-            m = pl.match(a, c.company_id, company)
+                current, sources_map, _ = data.context(c.company_id)
+                companies[c.company_id] = current, sources_map, data.context_version(c.company_id)
+            company, company_sources, context_version = companies[c.company_id]
+            if c.context_version != context_version:
+                continue  # archived cards retain their original context and references
+            stale = {tv[0] for ch in c.channels if (tv := _channel_template_version(ch))
+                     and tv[0] in known and known[tv[0]].version > tv[1]}
+            fresh = []
+            if stale:
+                # Only persisted extraction hits carry real confidence. Card event_table values have no confidence
+                # field, so do not synthesize a TemplateHit for a user template during a model-free refresh.
+                fresh = pl.channels(a, c.company_id, company)
+            # Stored article hits drive team relevance; custom hits reuse the extracted table and saved confidence.
+            m = _refresh_match(c, a, company)
         except Exception:
-            log.exception("статус карточки %s не пересчитан", c.card_id)
+            log.exception("карточка %s не пересчитана", c.card_id)
             continue
         updated_channels = [ch for ch in fresh if ch.template_id in stale]
+        chans = [ch for ch in c.channels if ch.template_id not in stale] + updated_channels
+        status, level = c.status, c.level
+        if stale:
+            top = max(chans, key=lambda ch: LEVELS[ch.level], default=None)
+            status, level = (top.status, top.level) if top else ("unaccounted", "low")
         required_sources = {i for ch in updated_channels for i in ch.source_ids} | {i for f in m.factors for i in f.source_ids}
         missing = required_sources - c.sources.keys()
         available = {**company_sources, **{s.id: s for s in a.sentences}}
         for ch in updated_channels:
             available.update({s.id: s for s in pl._template_sentence(ch)})
         if missing - available.keys():
-            log.warning("статус карточки %s не пересчитан: нет источников новых правил", c.card_id)
+            log.warning("карточка %s не пересчитана: нет источников новых правил или факторов", c.card_id)
             continue
         sources = {**c.sources, **{i: available[i] for i in missing}}
-        chans = [ch for ch in c.channels if ch.template_id not in stale] + updated_channels
-        top = max(chans, key=lambda ch: LEVELS[ch.level], default=None)
-        status, level = (top.status, top.level) if top else ("unaccounted", "low")
         updated = c.model_copy(update={"status": status, "level": level, "channels": chans, "sources": sources,
                                        "score": m.score, "factors": m.factors})
+        if updated == c:
+            continue
         if store.update_card_rules(c, updated):
             changed += 1
     return changed
@@ -799,8 +857,10 @@ def feed(company_id: str, p: Profile, period: str = "24h", scope: str = "company
          sort_by: str = "rank", collapse: bool = True, include_story: bool = False) -> list[dict]:
     """Лента новостей с меткой для компании.
 
-    scope=company — новости, связанные с компанией (балл связи ≥ MIN_MATCH_SCORE или уже есть карточка);
+    scope=company — связанные новости с баллом ≥ MIN_MATCH_SCORE;
     scope=all — все разобранные новости за период.
+    A stored card below MIN_MATCH_SCORE is omitted in company scope and appears without a card/rank in scope=all.
+    A pin may order that unranked all-news item, but never bypasses the company relevance threshold.
     status: high_risk / opportunity / unaccounted (карточка есть, правила шаблонов не сработали) /
     not_analyzed (карточки для компании ещё нет: её строят по запросу company.ai-preparation.requested).
     collapse — пересказы одного события (alfa_ml/stories.py) сворачиваются под главный элемент в sameEvent.
@@ -815,6 +875,10 @@ def feed(company_id: str, p: Profile, period: str = "24h", scope: str = "company
         if a.event_id in p.hidden_events:             # пользователь скрыл новость из ленты («Скрыть из ленты»)
             continue
         c = cards.get(a.event_id)
+        if c and c.score < config.MIN_MATCH_SCORE:
+            if scope == "company":
+                continue
+            c = None  # scope=all may show the article, but not rank or link its ineligible card
         score = c.score if c else (pl.match(a, company_id, company).score if company and a.templates else 0.0)
         if scope == "company" and not c and score < config.MIN_MATCH_SCORE:
             continue

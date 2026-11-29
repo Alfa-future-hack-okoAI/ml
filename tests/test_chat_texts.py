@@ -124,8 +124,7 @@ def _old_rule_card(card_id):
 
 
 def test_old_cards_get_status_of_new_rule_version(monkeypatch):
-    from types import SimpleNamespace
-    from alfa_ml.contracts import Channel
+    from alfa_ml.contracts import Channel, ProcessedArticle, TemplateHit
 
     card = _old_rule_card("migration-status")
     service.store.save_card(card, card.created_at)
@@ -133,14 +132,21 @@ def test_old_cards_get_status_of_new_rule_version(monkeypatch):
     fresh = Channel(template_id="key_rate", channel="Стоимость заёмных средств", status="high_risk", level="medium",
                     because="b", source_ids=[f"template:key_rate@v{service.tpl.load_all()['key_rate'].version}:rule:1"])
     monkeypatch.setattr(service.store, "all_cards", lambda: [service.store.card(card.card_id)])
-    monkeypatch.setattr(service.store, "article", lambda e: SimpleNamespace(sentences=[]))
+    article = ProcessedArticle(news_id=card.event_id, event_id=card.event_id, title="test", url=None,
+                               published_at=card.created_at, source="test", summary="test", importance=1,
+                               templates=[TemplateHit(template_id="key_rate", template_version=1, confidence=1.0)])
+    monkeypatch.setattr(service.store, "article", lambda e: article)
     monkeypatch.setattr(service.data, "context", lambda cid: ({}, {}, []))
+    monkeypatch.setattr(service.data, "context_version", lambda cid: None)
     monkeypatch.setattr(service.pl, "channels", lambda a, cid, c: [fresh])
-    from alfa_ml.contracts import Match
-    monkeypatch.setattr(service.pl, "match", lambda a, cid, c: Match(event_id=card.event_id, company_id=cid, score=0.12, factors=[]))
+    from alfa_ml.contracts import Factor, Match
+    monkeypatch.setattr(service.pl.reliability, "tier", lambda *a: {"title": "test", "weight": 1.0})
+    monkeypatch.setattr(service.pl, "match", lambda a, cid, c: Match(
+        event_id=card.event_id, company_id=cid, score=0.12,
+        factors=[Factor(name="test", weight=0.218, why="test")]))
     assert service.refresh_rule_status() == 1
     c = service.store.card(card.card_id)
-    assert c.score == 0.12 and c.factors == []           # балл ленты — по новым правилам, а не старый 1
+    assert c.score == 0.12 and [(f.name, f.weight) for f in c.factors] == [("test", 0.218)]
     assert service.store._db.execute("select score from cards where card_id=?", (card.card_id,)).fetchone()[0] == 0.12
     assert (c.status, c.level) == ("high_risk", "medium") and [ch.template_id for ch in c.channels] == ["fx_trade", "key_rate"]
     assert set(c.sources) == card.sources.keys() | set(fresh.source_ids)

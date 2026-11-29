@@ -89,8 +89,12 @@ USER_TEMPLATES_DIR.mkdir(exist_ok=True)
 RABBITMQ_URL = os.environ.get("RABBITMQ_URL", "amqp://news:news_local@localhost:25672/news")
 RABBITMQ_EXCHANGE = os.environ.get("RABBITMQ_EXCHANGE", "news.events")
 RABBITMQ_IN_QUEUE = os.environ.get("RABBITMQ_IN_QUEUE", "news.collected")
+RABBITMQ_IN_KEY = os.environ.get("RABBITMQ_IN_KEY", "news.collected.v1")
 RABBITMQ_OUT_KEY = os.environ.get("RABBITMQ_OUT_KEY", "news.article.processed.v1")
 RABBITMQ_OUT_QUEUE = os.environ.get("RABBITMQ_OUT_QUEUE", "news.article.processed")
+RABBITMQ_RETRY_QUEUE = "ml.news.retry"
+RABBITMQ_RETRY_KEY = "ml.news.retry.v1"
+RABBITMQ_CARD_UPDATE_KEY = "ml.card.updated.v1"
 # Подготовка по запросу Account-Service — ОТДЕЛЬНЫЙ брокер (vhost account). Имена и аргументы очередей — контракт
 # Account-Service: README_RABBITMQ.md, src/modules/ai_preparations/infrastructure/broker/{names,topology}.py.
 ACCOUNT_RABBITMQ_ENABLED = os.environ.get("ACCOUNT_RABBITMQ_ENABLED", "1") == "1"

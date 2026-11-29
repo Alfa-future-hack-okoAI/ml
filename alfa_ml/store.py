@@ -3,6 +3,7 @@
 import json
 import sqlite3
 import threading
+import uuid
 from datetime import datetime, timedelta, timezone
 
 import yaml
@@ -38,6 +39,10 @@ create table if not exists legacy_result_summaries (
 create table if not exists chat_turns (conv text, ts text, role text, content text);
 create table if not exists digests (key text primary key, json text, ts text);
 create table if not exists news_attempts (event_id text primary key, n int not null);
+create table if not exists card_update_outbox (
+    card_id text primary key, version int not null, event_id text not null unique, body text not null, ts text not null
+);
+create table if not exists store_markers (key text primary key, value text not null);
 create index if not exists chat_turns_conv on chat_turns (conv, ts);
 """)
 try:   # момент события Account, с которым пришёл контекст: старое событие не перезаписывает новый контекст
@@ -97,6 +102,12 @@ def seen(event_id: str) -> bool:
                            (event_id,)).fetchone() is not None
 
 
+def event_status(event_id: str) -> str | None:
+    with _lock:
+        row = _db.execute("select status from events where event_id=?", (event_id,)).fetchone()
+    return row[0] if row else None
+
+
 def mark(event_id: str, news_id: str, status: str, error: str | None = None):
     with _lock:
         _db.execute("insert or replace into events values (?,?,?,?,?)", (event_id, news_id, status, error, _now()))
@@ -108,6 +119,13 @@ def news_attempt(event_id: str) -> int:
     with _lock, _db:
         _db.execute("insert into news_attempts values (?, 1) on conflict(event_id) do update set n=n+1", (event_id,))
         return _db.execute("select n from news_attempts where event_id=?", (event_id,)).fetchone()[0]
+
+
+def news_attempt_count(event_id: str) -> int:
+    """Число уже завершившихся неудач обработки новости для этого события."""
+    with _lock:
+        row = _db.execute("select n from news_attempts where event_id=?", (event_id,)).fetchone()
+    return row[0] if row else 0
 
 
 def pending_news_publication(event_id: str) -> tuple[str, str] | None:
@@ -226,7 +244,7 @@ def articles_parsed_by_rules(limit: int | None = None) -> list[ProcessedArticle]
 
 
 def save_card(c: Card, published_at: datetime | None, *, overwrite: bool = True) -> bool:
-    with _lock:
+    with _lock, _db:
         old = _db.execute("select json from cards where card_id=?", (c.card_id,)).fetchone()
         if old and not overwrite:
             return False
@@ -240,7 +258,7 @@ def save_card(c: Card, published_at: datetime | None, *, overwrite: bool = True)
         _db.execute("insert or replace into cards values (?,?,?,?,?,?,?)",
                     (c.card_id, c.event_id, c.company_id, c.score, c.status,
                      utc_iso(published_at or c.created_at), c.model_dump_json()))
-        _db.commit()
+        _enqueue_card_update(c)
         return True
 
 
@@ -280,12 +298,60 @@ def update_card_rules(previous: Card, updated: Card) -> bool:
                               (updated.status, updated.score, updated.model_dump_json(), previous.card_id, row[0]))
         if not written.rowcount:
             return False
+        _enqueue_card_update(updated)
         _db.execute("insert or replace into card_history values (?,?,?,?)",
                     (previous.card_id, previous.version, row[0], _now()))
         # The generated text stayed the same. Reuse cached role views and keep the old versions readable.
         _db.execute("insert or ignore into role_views select card_id, ?, role, json, ts from role_views "
                     "where card_id=? and version=?", (updated.version, previous.card_id, previous.version))
         return True
+
+
+def _enqueue_card_update(card: Card):
+    """Coalesce to the newest card version; caller owns the SQLite transaction."""
+    event_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"ml.card.updated.v1:{card.card_id}:{card.version}"))
+    body = json.dumps({"event_id": event_id, "event_type": "ml.card.updated", "version": 1,
+                       "card": card.model_dump(mode="json")}, ensure_ascii=False, separators=(",", ":"))
+    old = _db.execute("select version, body from card_update_outbox where card_id=?", (card.card_id,)).fetchone()
+    if old:
+        if card.version < old[0]:
+            return
+        if card.version == old[0]:
+            if body != old[1]:
+                raise RuntimeError(f"card {card.card_id} changed without a version bump")
+            return
+    _db.execute("insert into card_update_outbox (card_id, version, event_id, body, ts) values (?,?,?,?,?) "
+                "on conflict(card_id) do update set version=excluded.version, event_id=excluded.event_id, "
+                "body=excluded.body, ts=excluded.ts",
+                (card.card_id, card.version, event_id, body, _now()))
+
+
+def pending_card_updates(limit: int = 20) -> list[tuple[str, int, str]]:
+    with _lock:
+        return _db.execute("select card_id, version, body from card_update_outbox order by ts, card_id limit ?",
+                           (max(1, int(limit)),)).fetchall()
+
+
+def ack_card_update(card_id: str, version: int) -> bool:
+    """Delete only the version confirmed by RabbitMQ; a newer concurrent update remains queued."""
+    with _lock, _db:
+        cur = _db.execute("delete from card_update_outbox where card_id=? and version=?", (card_id, version))
+        return cur.rowcount > 0
+
+
+def seed_card_update_outbox() -> int:
+    """Once per database, publish current v2+ cards so BI can repair drift from pre-outbox updates."""
+    marker = "card_update_outbox_seeded_v1"
+    with _lock, _db:
+        if _db.execute("select 1 from store_markers where key=?", (marker,)).fetchone():
+            return 0
+        rows = _db.execute("select json from cards").fetchall()
+        cards = [Card.model_validate_json(row[0]) for row in rows]
+        for card in cards:
+            if card.version >= 2:
+                _enqueue_card_update(card)
+        _db.execute("insert into store_markers values (?,?)", (marker, _now()))
+        return sum(card.version >= 2 for card in cards)
 
 
 def all_cards() -> list[Card]:
@@ -424,18 +490,62 @@ def card_history(card_id: str) -> list[Card]:
 # ── компании: сырые поля из события Account-Service (последний context) ───────
 def save_company(company_id: str, external_id: str | None, context_version: str | None, raw: dict,
                  occurred_at: datetime | None = None) -> bool:
-    """Контекст компании из события Account. Задания с разными request_id могут обработаться не по порядку:
-    событие старше сохранённого (по occurred_at) контекст не перезаписывает. → записан ли контекст."""
+    """Сохранить контекст Account без отката порядка событий. Вернуть, можно ли безопасно его использовать.
+
+    Событие без occurred_at может создать первую запись, но не меняет уже версионированный контекст и не стирает
+    известную метку порядка. Для старых строк, где миграция добавила NULL в occurred_at, исходный ts служит только
+    консервативной границей: новый снимок принимается, лишь если его событие позже времени прежней записи. ts не
+    выдаётся за время события и не переносится в occurred_at; до первой подходящей новой записи точный порядок старого
+    контекста восстановить нельзя.
+    """
     at = utc_iso(occurred_at) if occurred_at else None
+    payload = json.dumps(raw, ensure_ascii=False, sort_keys=True, default=str)
     with _lock, _db:
-        cur = _db.execute(
+        old = _db.execute("select context_version, json, ts, occurred_at from companies where company_id=?",
+                          (company_id,)).fetchone()
+        if old:
+            old_version, old_json, old_ts, old_at = old
+            same_snapshot = json.loads(old_json) == json.loads(payload)
+            same_context = old_version == context_version and same_snapshot
+
+            if at is None:
+                # An unordered duplicate is harmless; keep the original timestamp and snapshot intact.
+                if same_context:
+                    return True
+                if old_version is not None or old_at is not None:
+                    return False
+            elif old_at is not None:
+                # Equal timestamps cannot order distinct Account snapshots. Keep the first snapshot at that instant.
+                if at < old_at or (at == old_at and not same_context):
+                    return False
+                if at <= old_at:
+                    return True
+            elif same_snapshot:
+                # An old same-context request is safe to serve but must not lower the conservative write-time boundary.
+                try:
+                    recorded_at = utc_iso(datetime.fromisoformat(old_ts)) if old_ts else None
+                except ValueError:
+                    recorded_at = None
+                if same_context and (recorded_at is None or at <= recorded_at):
+                    return True
+                if recorded_at is None or at <= recorded_at:
+                    return False
+            else:
+                # Legacy rows predate the occurred_at column. Their original ML write ts is only a conservative
+                # ordering boundary, not an event timestamp, and is never copied into occurred_at.
+                try:
+                    recorded_at = utc_iso(datetime.fromisoformat(old_ts)) if old_ts else None
+                except ValueError:
+                    recorded_at = None
+                if recorded_at is None or at <= recorded_at:
+                    return False
+
+        _db.execute(
             "insert into companies (company_id, external_id, context_version, json, ts, occurred_at) values (?,?,?,?,?,?) "
             "on conflict(company_id) do update set external_id=excluded.external_id, "
-            "context_version=excluded.context_version, json=excluded.json, ts=excluded.ts, occurred_at=excluded.occurred_at "
-            "where excluded.occurred_at is null or companies.occurred_at is null "
-            "or excluded.occurred_at >= companies.occurred_at",
-            (company_id, external_id, context_version, json.dumps(raw, ensure_ascii=False, default=str), _now(), at))
-        return cur.rowcount > 0
+            "context_version=excluded.context_version, json=excluded.json, ts=excluded.ts, occurred_at=excluded.occurred_at",
+            (company_id, external_id, context_version, payload, _now(), at))
+        return True
 
 
 def company_keys(company_id: str) -> set[str]:

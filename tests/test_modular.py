@@ -123,7 +123,14 @@ REQ_ML = json.loads((config.ROOT / "tests" / "contracts" / "company.ai-preparati
 
 def test_prepare_answers_by_account_contract(monkeypatch):
     """Ответ — строго по JSON-схеме Account-Service; повтор запроса — тот же ответ; кэш по смысловому ключу."""
+    from copy import deepcopy
     import jsonschema
+    request = deepcopy(EVENT)
+    uid = str(uuid.uuid4())
+    external_id = f"U_{uuid.uuid4().int % 1_000_000}"
+    request.update(company_id=uid, event_id=str(uuid.uuid4()), request_id=str(uuid.uuid4()),
+                   occurred_at=datetime.now(timezone.utc).isoformat())
+    request["context"]["company"]["external_id"] = external_id
     a = ProcessedArticle(news_id="n-prep", event_id="n-prep", title="Налог для оптовой торговли", url=None,
                          published_at=datetime.now(timezone.utc), source="test", summary="s", importance=4,
                          okved_sections=["G"],
@@ -142,29 +149,29 @@ def test_prepare_answers_by_account_contract(monkeypatch):
         built.append(c.card_id)
         return c
     monkeypatch.setattr(pipeline, "build_card", fake_build)
-    body, res = service.prepare(AiPreparationRequested(**EVENT))
+    body, res = service.prepare(AiPreparationRequested(**request))
     jsonschema.validate(body, FINISHED_SCHEMA)
-    assert body["event_type"] == "company.ai-preparation.completed" and body["request_id"] == EVENT["request_id"]
-    assert body["company_id"] == UID                                 # Account получает свой UUID
-    assert res["card_ids"] == [f"card_n-prep_{UID}"] and res["company_id"] == UID   # BI сверяет company_id с UUID
-    shown = service.render_result(res, EVENT["requested_by"])
+    assert body["event_type"] == "company.ai-preparation.completed" and body["request_id"] == request["request_id"]
+    assert body["company_id"] == uid                                 # Account получает свой UUID
+    assert res["card_ids"] == [f"card_n-prep_{uid}"] and res["company_id"] == uid   # BI сверяет company_id с UUID
+    shown = service.render_result(res, request["requested_by"])
     assert shown["profile"]["preset"] == "CFO" and 1 <= shown["highlights"][0]["rank"] <= 10
     used = shown["highlights"][0]["dataUsed"]
     assert any(r["name"] == "okved_section" and r["value"] == "G" for r in used["companyFeatures"]) and used["rules"][0]["when"]
-    again, _ = service.prepare(AiPreparationRequested(**EVENT))         # повторная доставка того же запроса
+    again, _ = service.prepare(AiPreparationRequested(**request))         # повторная доставка того же запроса
     assert again == body and len(built) == 1
-    ev2 = {**EVENT, "event_id": str(uuid.uuid4()), "request_id": str(uuid.uuid4())}
+    ev2 = {**request, "event_id": str(uuid.uuid4()), "request_id": str(uuid.uuid4())}
     body2, _ = service.prepare(AiPreparationRequested(**ev2))          # новый запрос, тот же смысл — тот же result_id
     assert body2["result"]["result_id"] == body["result"]["result_id"] and body2["event_id"] != body["event_id"]
-    service.apply_company_ops(UID, [{"op": "set_company_field", "field": "seasonality", "value": "Summer/Spring_Peak"}], by="test")
-    ev3 = {**EVENT, "event_id": str(uuid.uuid4()), "request_id": str(uuid.uuid4())}
+    service.apply_company_ops(uid, [{"op": "set_company_field", "field": "seasonality", "value": "Summer/Spring_Peak"}], by="test")
+    ev3 = {**request, "event_id": str(uuid.uuid4()), "request_id": str(uuid.uuid4())}
     body3, _ = service.prepare(AiPreparationRequested(**ev3))          # пользователь уточнил данные — новый результат
     assert body3["result"]["result_id"] != body["result"]["result_id"] and len(built) == 2
-    assert service.render_result(res, EVENT["requested_by"])["highlights"][0]["version"] == 1
-    assert "пик весной и летом" in data.context(UID)[1][f"user:{UID}:seasonality"].text   # код → подпись
+    assert service.render_result(res, request["requested_by"])["highlights"][0]["version"] == 1
+    assert "пик весной и летом" in data.context(uid)[1][f"user:{uid}:seasonality"].text   # код → подпись
     # BI: по UUID — только карточки UUID; product: по U_* — и карточка подготовки этого UUID
-    assert {c.company_id for c in store.cards(UID, 24 * 30)} == {UID}
-    assert f"card_n-prep_{UID}" in {c.card_id for c in store.cards(EXT, 24 * 30)}
+    assert {c.company_id for c in store.cards(uid, 24 * 30)} == {uid}
+    assert f"card_n-prep_{uid}" in {c.card_id for c in store.cards(external_id, 24 * 30)}
 
 
 def test_ml_context_and_excluded_company():
@@ -345,6 +352,18 @@ def test_stories_merge_retelling_with_incomplete_table():
     g = stories.group(arts)
     assert g["b"]["story_id"] == "a" and "таблица неполная" in g["b"]["why"]
     assert "c" not in g and "d" not in g
+
+
+def test_stories_do_not_merge_near_duplicate_text_with_conflicting_partial_keys():
+    from alfa_ml import stories
+
+    a = _art("a", "Банк России снизил ключевую ставку до 16,5%", 0, "key_rate",
+             {"rate_new": 16.5, "rate_change_pp": None, "direction": "down"})
+    b = _art("b", "Банк России снизил ключевую ставку до 16,5%", 1, "key_rate",
+             {"rate_new": 16.5, "rate_change_pp": None, "direction": "up"})
+
+    assert stories.same_event(a, b) is None
+    assert stories.group([a, b]) == {}
 
 
 def test_stories_do_not_merge_opposite_price_moves_through_incomplete_table():
@@ -749,3 +768,57 @@ def test_stories_do_not_merge_two_empty_tables():
     arts[0] = _art("ind", "Росстат: промышленное производство в октябре выросло на 2%", 0, "demand",
                    {"demand_move": "up", "inflation_move": None}, ("Росстат",))
     assert stories.group(arts)["ret"]["story_id"] == "ind"
+
+
+def test_stories_do_not_merge_different_demand_topics_on_shared_enum_and_boilerplate():
+    from alfa_ml import stories
+
+    boilerplate = "По итогам отчетного периода ведомство представило статистические данные о динамике показателей " * 12
+    partial = {"demand_move": "up", "inflation_move": "unknown"}
+    industrial = _art("ind", "Росстат: промышленное производство выросло в октябре", 0,
+                      "demand", partial, ("Росстат",)).model_copy(update={"summary": boilerplate})
+    retail = _art("ret", "Росстат: оборот розницы вырос в октябре", 1,
+                  "demand", partial, ("Росстат",)).model_copy(update={"summary": boilerplate})
+
+    assert stories.group([industrial, retail]) == {}
+
+
+def test_stories_do_not_merge_different_topics_on_near_identical_boilerplate(monkeypatch):
+    from alfa_ml import stories
+
+    industrial = _art("ind", "Росстат: промышленное производство выросло в октябре", 0,
+                      "generic", {"effect": "unknown"}, ("Росстат",)).model_copy(update={"summary": "Общие сведения."})
+    retail = _art("ret", "Росстат: оборот розницы вырос в октябре", 1,
+                  "generic", {"effect": "unknown"}, ("Росстат",)).model_copy(update={"summary": "Общие сведения."})
+    base_words = stories._words
+    boilerplate_words = {f"общий{i}" for i in range(100)}
+    monkeypatch.setattr(stories, "_words", lambda article: base_words(article) | boilerplate_words)
+
+    assert stories.group([industrial, retail]) == {}
+
+
+def test_stories_without_story_key_need_the_same_specific_subject():
+    from alfa_ml import stories
+
+    kazan = _art("kazan", "Аэропорт Казани приостановил работу", 0, "generic", {"effect": "negative"}, ())
+    pskov = _art("pskov", "Аэропорт Пскова приостановил работу", 1, "generic", {"effect": "negative"}, ())
+
+    assert stories.group([kazan, pskov]) == {}
+
+
+def test_stories_merge_reposts_with_template_without_story_key():
+    from datetime import timedelta
+    from alfa_ml import stories
+
+    boilerplate = "По итогам отчетного периода ведомство представило статистические данные о динамике показателей " * 12
+    original = _art("orig", "Росстат: промышленное производство выросло в октябре", 0,
+                    "generic", {}, ("Росстат",)).model_copy(update={"summary": boilerplate})
+    repost = original.model_copy(update={"news_id": "repost", "event_id": "repost",
+                                         "published_at": original.published_at + timedelta(hours=1)})
+    unrelated = _art("retail", "Росстат: оборот розницы вырос в октябре", 1,
+                     "generic", {}, ("Росстат",)).model_copy(update={"summary": boilerplate})
+
+    assert stories.same_event(original, repost)
+    assert stories.group([original, repost])["repost"]["story_id"] == "orig"
+    assert stories.same_event(original, unrelated) is None
+    assert stories.group([original, unrelated]) == {}

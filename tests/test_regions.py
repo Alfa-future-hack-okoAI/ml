@@ -33,3 +33,35 @@ def test_dateline_of_any_city_is_not_a_region():
     assert not regions.hit(_art(["Уфа"], ["Уфа.", "Минфин разместил ОФЗ на 50 млрд рублей."]), c)
     assert regions.hit(_art(["Уфа"], ["Уфа.", "В Уфе открыли новый завод."]), c)
     assert regions.hit(_art(["Башкортостан"], ["Власти республики снизили налог."]), c)   # регион выведен по смыслу
+
+
+def test_dateline_variants_do_not_match_city(monkeypatch):
+    monkeypatch.setattr(regions, "city_region", lambda: {"уфа": "башкортостан"})
+    company = {"region": "Башкортостан (Республика)", "city": "г. Уфа"}
+    assert regions.key("УФА.") == regions.key("г. Уфа") == "уфа"
+    for line in ("УФА.", "г. Уфа.", "г. Уфа", "УФА, 29 ноября. /ТАСС/",
+                 "УФА, 29 ноября - РИА Новости.", "УФА, 29 ноября, РИА Новости."):
+        assert not regions.hit(_art(["Уфа"], [line, "Минфин разместил ОФЗ на 50 млрд рублей."]), company)
+
+
+def test_dateline_does_not_match_model_derived_parent_but_keeps_explicit_region(monkeypatch):
+    monkeypatch.setattr(regions, "city_region", lambda: {"уфа": "башкортостан"})
+    company = {"region": "Башкортостан (Республика)", "city": "г. Уфа"}
+    assert not regions.hit(_art(["Башкортостан"], ["г. Уфа.", "Минфин разместил ОФЗ на 50 млрд рублей."]), company)
+    assert regions.hit(_art(["Башкортостан"], ["г. Уфа.", "Власти Башкортостана снизили налог."]), company)
+    assert regions.hit(_art(["Уфа"], ["УФА, 29 ноября. /ТАСС/", "В Уфе открыли новый завод."]), company)
+
+
+def test_later_standalone_region_mentions_are_not_datelines(monkeypatch):
+    monkeypatch.setattr(regions, "city_region", lambda: {"уфа": "башкортостан"})
+    company = {"region": "Башкортостан (Республика)", "city": "г. Уфа"}
+    assert regions.hit(_art(["Уфа"], ["Минфин разместил ОФЗ.", "Уфа."]), company)
+    assert regions.hit(_art(["Башкортостан"], ["Минфин разместил ОФЗ.", "Башкортостан."]), company)
+
+
+def test_dateline_city_does_not_match_inside_an_unrelated_word(monkeypatch):
+    monkeypatch.setattr(regions, "city_region", lambda: {"уфа": "башкортостан"})
+    company = {"region": "Башкортостан (Республика)", "city": "г. Уфа"}
+    article = _art(["Уфа", "Башкортостан"], ["УФА.", "Производство суфле расширили."])
+
+    assert not regions.hit(article, company)
