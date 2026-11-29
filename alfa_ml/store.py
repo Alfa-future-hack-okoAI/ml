@@ -48,6 +48,20 @@ _lock = threading.RLock()
 _article_revision = 0
 
 
+def _normalize_dates():
+    """Строки дат, записанные до приведения к UTC (прямая загрузка с «+03:00», без микросекунд), — в utc_iso."""
+    for table, key in (("articles", "news_id"), ("cards", "card_id")):
+        rows = _db.execute(f"select {key}, published_at from {table} "
+                           "where published_at is not null and published_at not like '____-__-__T__:__:__.______+00:00'").fetchall()
+        for k, v in rows:
+            try:
+                fixed = utc_iso(datetime.fromisoformat(v))
+            except ValueError:
+                continue
+            _db.execute(f"update {table} set published_at=? where {key}=?", (fixed, k))
+    _db.commit()
+
+
 def utc_iso(dt: datetime) -> str:
     """Время для колонок SQLite: в UTC и одной длины, чтобы сравнение строк совпадало со сравнением моментов
     («00:00+03:00» иначе оказывалось позже «22:00+00:00» предыдущего дня). Время без пояса считается UTC."""
@@ -57,6 +71,9 @@ def utc_iso(dt: datetime) -> str:
 
 def _now():
     return datetime.now(timezone.utc).isoformat(timespec="microseconds")   # одна длина строки: сравнение строк = сравнение времени
+
+
+_normalize_dates()
 
 
 def clock() -> datetime:
@@ -147,7 +164,7 @@ def chat_history(conv: str, n: int = 6) -> list[dict]:
 
 def intake_stats(days: int = 7) -> dict:
     """Входящие события за days дней: сколько разобрано, отклонено (и почему), повторов, ошибок обработки."""
-    since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+    since = utc_iso(datetime.now(timezone.utc) - timedelta(days=days))
     with _lock:
         by_status = dict(_db.execute("select status, count(*) from events where ts>=? group by status", (since,)).fetchall())
         reasons = _db.execute("select error, count(*) from events where ts>=? and status='rejected' group by error "
@@ -159,7 +176,7 @@ def save_article(a: ProcessedArticle):
     global _article_revision
     with _lock:
         _db.execute("insert or replace into articles values (?,?,?,?)",
-                    (a.news_id, a.importance, a.published_at.isoformat() if a.published_at else _now(), a.model_dump_json()))
+                    (a.news_id, a.importance, utc_iso(a.published_at) if a.published_at else _now(), a.model_dump_json()))
         _db.commit()
         _article_revision += 1
 
@@ -177,12 +194,12 @@ def article(news_id: str) -> ProcessedArticle | None:
 
 def articles(since_hours: int = 72, min_importance: int = 3,
              *, as_of: datetime | None = None) -> list[ProcessedArticle]:
-    since = ((as_of or clock()) - timedelta(hours=since_hours)).isoformat()
+    since = utc_iso((as_of or clock()) - timedelta(hours=since_hours))
     query = "select json from articles where published_at>=? and importance>=?"
     params = [since, min_importance]
     if as_of is not None:
         query += " and published_at<=?"
-        params.append(as_of.isoformat())
+        params.append(utc_iso(as_of))
     with _lock:
         rows = _db.execute(query + " order by published_at desc", params).fetchall()
     return [ProcessedArticle.model_validate_json(r[0]) for r in rows]
@@ -190,12 +207,12 @@ def articles(since_hours: int = 72, min_importance: int = 3,
 
 def article_counts(windows: dict[str, int], as_of: datetime, *, historical: bool = False) -> dict[str, int]:
     query = "select count(*) from articles where published_at>=? and importance>=1"
-    cutoff = (as_of.isoformat(),) if historical else ()
+    cutoff = (utc_iso(as_of),) if historical else ()
     if cutoff:
         query += " and published_at<=?"
     with _lock:
         return {
-            period: _db.execute(query, ((as_of - timedelta(hours=hours)).isoformat(), *cutoff)).fetchone()[0]
+            period: _db.execute(query, (utc_iso(as_of - timedelta(hours=hours)), *cutoff)).fetchone()[0]
             for period, hours in windows.items()
         }
 
@@ -222,7 +239,7 @@ def save_card(c: Card, published_at: datetime | None, *, overwrite: bool = True)
                 c.version = o.version + 1
         _db.execute("insert or replace into cards values (?,?,?,?,?,?,?)",
                     (c.card_id, c.event_id, c.company_id, c.score, c.status,
-                     (published_at or c.created_at).isoformat(), c.model_dump_json()))
+                     utc_iso(published_at or c.created_at), c.model_dump_json()))
         _db.commit()
         return True
 
@@ -280,7 +297,7 @@ def all_cards() -> list[Card]:
 def cards(company_id: str, since_hours: int = 72) -> list[Card]:
     """Карточки компании за окно. По UUID Account — только его карточки (их забирает BI, сверяя company_id).
     По U_* — ещё и карточки подготовки под UUID; на одно событие — свежая карточка модели, если она есть."""
-    since = (clock() - timedelta(hours=since_hours)).isoformat()
+    since = utc_iso(clock() - timedelta(hours=since_hours))
     with _lock:
         ids = [company_id] + [r[0] for r in _db.execute(
             "select distinct company_id from companies where external_id=? and company_id<>?", (company_id, company_id))]
@@ -576,7 +593,7 @@ def user_feedback(user_id: str) -> list[tuple[str, bool, str | None]]:
 
 
 def feedback_stats(since_hours: int = 24 * 30) -> dict:
-    since = (datetime.now(timezone.utc) - timedelta(hours=since_hours)).isoformat()
+    since = utc_iso(datetime.now(timezone.utc) - timedelta(hours=since_hours))
     with _lock:
         rows = _db.execute("select useful, reason from feedback where ts>=?", (since,)).fetchall()
     bad = [r for u, r in rows if not u]

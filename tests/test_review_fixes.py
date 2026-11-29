@@ -31,3 +31,17 @@ def test_parallel_rebuilds_get_distinct_versions():
     assert (first.version, second.version) == (2, 3)
     assert store.card("card_ver_co-ver").version == 3
     assert [c.version for c in store.card_history("card_ver_co-ver")][-2:] == [1, 2]
+
+
+def test_window_boundary_respects_timezone_of_direct_upload():
+    """00:00+03:00 — это 21:00 UTC: в окно, начавшееся в 22:00 UTC, новость не входит."""
+    from alfa_ml import pipeline
+    from alfa_ml.contracts import CollectedNews
+    news = CollectedNews(id="n-tz", source="test", external_id="n-tz", title="Новость", content="Текст новости.",
+                         published_at=datetime(2026, 11, 29, 0, tzinfo=timezone(timedelta(hours=3))))
+    store.save_article(pipeline.rules_article(news, reason="fixture").model_copy(update={"importance": 5}))
+    as_of = datetime(2026, 11, 29, 22, tzinfo=timezone.utc)
+    ids = {a.news_id for a in store.articles(24, 1, as_of=as_of)}
+    assert "n-tz" not in ids
+    assert "n-tz" in {a.news_id for a in store.articles(25, 1, as_of=as_of)}
+    assert store.article_counts({"day": 24}, as_of, historical=True)["day"] == len(ids)
