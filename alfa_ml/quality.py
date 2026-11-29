@@ -26,7 +26,9 @@ def health(cards: list[Card]) -> dict:
     claims = [c for card in cards for b in BLOCKS for c in getattr(card, b)]
     sourced = [c for c in claims if c.kind in ("fact", "bank")]
     secs = [sum(t.duration_ms for t in card.trace) / 1000 for card in cards]
-    revised = sum(1 for card in cards if any(t.status == "revised" or "попытка 2" in t.summary for t in card.trace))
+    # только вторая попытка черновика: статус revised есть и у bank_freshness (вытеснен отчёт банка) — это не доработка,
+    # с ним показатель был 0,90 вместо 0,79
+    revised = sum(1 for card in cards if any(t.step == "draft_card" and "попытка 2" in t.summary for t in card.trace))
     return {
         "cards": len(cards),
         "status": dict(Counter(c.status for c in cards)),
@@ -52,7 +54,11 @@ def health(cards: list[Card]) -> dict:
 def report() -> dict:
     cards = store.all_cards()
     out = {"llm_mode": config.LLM_MODE, "llm_spent_rub_24h": round(llm.spent_today(), 2),
-           "llm_by_model": llm.spend_by_model(), "pipeline": health(cards), "feedback_30d": store.feedback_stats()}
+           "llm_by_model": llm.spend_by_model(), "pipeline": health(cards), "feedback_30d": store.feedback_stats(),
+           # новости, разобранные без модели (провайдер был недоступен) и ждущие переразбора: растёт — модель не отвечает
+           "articles_waiting_reparse": len(store.articles_parsed_by_rules()),
+           # входящие новости: отклонённые (нет текста, дата из будущего, битое сообщение) и повторы — intake.py
+           "intake_7d": store.intake_stats(7)}
     if EVAL_FILE.exists():
         out["ranking_eval"] = json.loads(EVAL_FILE.read_text(encoding="utf-8"))
     return out

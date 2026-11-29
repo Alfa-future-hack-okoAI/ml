@@ -9,7 +9,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import AwareDatetime, BaseModel, Field
 
 SCHEMA_VERSION = "0.1"
 
@@ -92,6 +92,10 @@ class ProcessedArticle(BaseModel):
     countries: list[str] = []
     templates: list[TemplateHit] = []
     sentences: list[Sentence] = []
+    # что это за сообщение: решение, данные, план, прогноз, слух — reliability.yaml задаёт, как это меняет уровень
+    modality: Literal["decision", "data", "plan", "forecast", "rumor", "unknown"] = "unknown"
+    parsed_by: Literal["llm", "rules"] = "llm"   # rules — модель была недоступна; такую новость переразбирают позже
+    parse_note: str | None = None                # почему без модели — показывается пользователю
 
 
 # ── сопоставление с компанией ────────────────────────────────────────────────
@@ -110,6 +114,12 @@ class Match(BaseModel):
 
 
 # ── карточка: событие × компания ─────────────────────────────────────────────
+class ChainLink(BaseModel):
+    """Звено цепочки косвенного последствия: «рубль слабеет» → «импортное сырьё дорожает» → «у компании импорт из Китая»."""
+    text: str
+    source_ids: list[str] = []
+
+
 class Claim(BaseModel):
     text: str
     kind: ClaimKind
@@ -117,6 +127,8 @@ class Claim(BaseModel):
     quote: str | None = None       # дословная цитата для fact/bank
     verified: bool | None = None   # цитата найдена кодом в источниках
     grounded: bool | None = None   # LLM-проверка: цитата подтверждает утверждение
+    # косвенное последствие: звенья от события к компании, у каждого свой источник; последнее — признак компании
+    chain: list[ChainLink] = []
 
 
 class Channel(BaseModel):
@@ -196,7 +208,9 @@ class Profile(BaseModel):
     title: str
     aliases: list[str] = []                  # как роль называют другие сервисы: «финансовый директор»
     channel_weights: dict[str, float] = {}   # template_id → множитель
+    feedback_weights: dict[str, float] = {}  # template_id → множитель по оценкам пользователя (service.apply_feedback)
     focus_topics: list[str] = []
+    muted_topics: list[str] = []             # слова: новости, где они есть, не показываются (тема без своего шаблона)
     muted_templates: list[str] = []
     pinned_events: list[str] = []
     hidden_events: list[str] = []
@@ -217,6 +231,8 @@ class ProfileView(BaseModel):
 class Selection(BaseModel):
     lookback_hours: int = 168
     max_news: int = 5
+    scheduled_for: AwareDatetime | None = None
+    refresh_only: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 class AiPreparationRequested(BaseModel):

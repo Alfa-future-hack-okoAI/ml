@@ -1,0 +1,36 @@
+# Надёжность источника и модальность события. Правит финаналитик; код — alfa_ml/reliability.py.
+#
+# source_tiers: уровень источника новости. weight умножает балл связи новости с компанией (pipeline.match),
+#   поэтому слабый источник реже доходит до карточки (порог 0,35). match — домен ссылки или имя источника
+#   из News-Collector: «interfax.ru» подходит и к www.interfax.ru, и к www.sport-interfax.ru.
+#   Источник, который не подошёл ни к одному списку, получает default_tier.
+# modality: что за сообщение. level_shift сдвигает уровень канала влияния: -1 — на ступень ниже
+#   (high → medium → low; ниже low не опускается). Модальность определяет модель при разборе новости.
+#   В правилах шаблонов она доступна как a.modality.
+
+source_tiers:
+  - tier: official
+    title: Официальный источник
+    weight: 1.0
+    match: [cbr.ru, cbr, minfin.gov.ru, rosstat.gov.ru, government.ru, kremlin.ru, nalog.gov.ru, economy.gov.ru]
+  - tier: agency
+    title: Информационное агентство
+    weight: 1.0
+    match: [interfax.ru, interfax, tass.ru, ria.ru, rbc.ru, kommersant.ru, vedomosti.ru, prime1.ru]
+  - tier: other
+    title: Прочие СМИ
+    weight: 0.85
+    match: []
+  - tier: social
+    title: Соцсети и каналы
+    weight: 0.6
+    match: [t.me, vk.com, dzen.ru]
+default_tier: other
+
+modality:
+  decision: {title: Принятое решение, level_shift: 0}
+  data: {title: Опубликованные данные, level_shift: 0}
+  plan: {title: Официальный план или проект, level_shift: 0}
+  forecast: {title: Прогноз или ожидание, level_shift: -1}
+  rumor: {title: Слух или неподтверждённое сообщение, level_shift: -1}
+  unknown: {title: Не определено, level_shift: 0}

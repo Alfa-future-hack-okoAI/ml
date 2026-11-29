@@ -1,5 +1,5 @@
 id: commodities
-version: 1
+version: 5
 title: Цены на сырьё, топливо и металлы
 description: >
   Цены на нефть, бензин, дизель, газ, уголь, металлы (сталь, медь, алюминий), золото, зерно и
@@ -25,15 +25,23 @@ rules:
     channel: Затраты на топливо и материалы
     because: "Транспорт и строительство — крупные потребители топлива и металлов"
     uses: [okved_section]
-  - when: "c.okved_section == 'G' and 'топлив' in c.okved_name.lower()"
+  # v2: правило проверяло только отрасль компании и срабатывало на любой новости шаблона, даже с пустой таблицей
+  # (Coca-Cola, квоты на треску, индексы США — tools/eval_extract.py, 24.11). Теперь — только если новость о топливе.
+  # v3: только при росте цены и не о сжиженном газе (СПГ — экспортный рынок, не оптовая торговля топливом):
+  # раньше правило срабатывало на любой новости о нефти и газе без направления цены (прогон 28.11: 59 карточек)
+  - when: "c.okved_section == 'G' and 'топлив' in c.okved_name.lower() and t.price_move == 'up' and t.commodity and 'сжиж' not in t.commodity.lower() and 'спг' not in t.commodity.lower() and ('нефт' in t.commodity.lower() or 'бенз' in t.commodity.lower() or 'дизел' in t.commodity.lower() or 'топлив' in t.commodity.lower() or 'газ' in t.commodity.lower() or 'мазут' in t.commodity.lower() or 'керосин' in t.commodity.lower())"
     status: high_risk
     level: medium
     channel: Маржа топливной торговли
-    because: "Компания торгует топливом; ситуация на топливном рынке напрямую меняет её закупочные и отпускные цены"
+    because: "Компания торгует топливом; рост цены топлива удорожает закупки и давит на маржу"
     uses: [okved_code]
 relevance:
-  - {when: "c.okved_section in ('B', 'C', 'H', 'F')", weight: 0.35, why: "Отрасль — производитель или крупный потребитель сырья", uses: [okved_section]}
-  - {when: "'топлив' in c.okved_name.lower() or 'металл' in c.okved_name.lower()", weight: 0.45, why: "Вид деятельности прямо связан с топливом или металлами", uses: [okved_code]}
+  # v5 (held-out 29.11, разбор 39 ложных карточек и пропусков): «потребитель сырья» — только при движении цены и не о СПГ: срабатывало у строителей на
+  # заявлениях о мировом рынке газа (Катар — 82 из 84 не относятся)
+  - {when: "c.okved_section in ('B', 'C', 'H', 'F') and t.price_move in ('up', 'down') and t.commodity and 'сжиж' not in t.commodity.lower() and 'спг' not in t.commodity.lower()", weight: 0.35, why: "Отрасль — производитель или крупный потребитель сырья", uses: [okved_section]}
+  # v4: срабатывало на любой новости шаблона (СПГ, зерно, санкции против Лукойла у топливных оптовиков) — 20 из 39
+  # срабатываний на неотносящихся новостях (разметка бизнес-аналитика, 28.11). Теперь — только если новость о том же товаре.
+  - {when: "t.commodity and (('топлив' in c.okved_name.lower() and 'сжиж' not in t.commodity.lower() and 'спг' not in t.commodity.lower() and ('нефт' in t.commodity.lower() or 'бенз' in t.commodity.lower() or 'дизел' in t.commodity.lower() or 'топлив' in t.commodity.lower() or 'газ' in t.commodity.lower() or 'мазут' in t.commodity.lower() or 'керосин' in t.commodity.lower())) or ('металл' in c.okved_name.lower() and ('металл' in t.commodity.lower() or 'стал' in t.commodity.lower() or 'алюмин' in t.commodity.lower() or 'мед' in t.commodity.lower() or 'никел' in t.commodity.lower())))", weight: 0.45, why: "Новость о товаре, которым торгует или который производит компания", uses: [okved_code]}
   - {when: "x.fuel_or_metal_supplier_share > 0.3", weight: 0.15, why: "Значительная часть платежей уходит компаниям добычи, производства и оптовой торговли", uses: [suppliers]}
 bank_query: цены бензин топливо нефть металлы сырьё золото
 card_guidance: >

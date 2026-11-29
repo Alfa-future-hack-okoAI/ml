@@ -1,5 +1,5 @@
 id: key_rate
-version: 1
+version: 4
 title: Ключевая ставка и стоимость денег
 description: >
   Решения и сигналы Банка России по ключевой ставке, денежно-кредитной политике, ставкам по кредитам
@@ -13,14 +13,23 @@ table:
 story_key: [rate_new, rate_change_pp, direction]   # одно решение ЦБ: уровень, шаг, направление
 calculations:
   money_stays_expensive: "t.direction in ('up', 'hold') or t.signal == 'tighter'"
+  # v2: риск среднего уровня — только при ужесточении; сохранение ставки — риск низкого уровня. Раньше пауза ЦБ
+  # давала риск среднего уровня каждой компании с любым кредитным продуктом (прогон 28.11: 53 карточки)
+  money_gets_dearer: "t.direction == 'up' or t.signal == 'tighter'"
 rules:
-  - when: "c.has_credit and x.money_stays_expensive"
+  - when: "c.has_credit and x.money_gets_dearer"
     status: high_risk
     level: medium
     channel: Стоимость заёмных средств
+    because: "У компании есть кредитные продукты, а ставка растёт или ЦБ сигналит о жёсткой политике — новые кредиты и плавающие ставки подорожают"
+    uses: [has_credit]
+  - when: "c.has_credit and t.direction == 'hold' and not x.money_gets_dearer"
+    status: high_risk
+    level: low
+    channel: Стоимость заёмных средств
     because: "У компании есть кредитные продукты, а ставка не снижается — обслуживание долга не подешевеет"
     uses: [has_credit]
-  - when: "c.has_leasing and x.money_stays_expensive"
+  - when: "c.has_leasing and x.money_gets_dearer"
     status: high_risk
     level: low
     channel: Стоимость лизинга
@@ -38,17 +47,23 @@ rules:
     channel: Доходность свободных средств
     because: "У компании есть депозиты; высокие ставки сохраняют доходность размещения"
     uses: [has_deposit]
-  - when: "c.okved_section in ('F', 'L') and x.money_stays_expensive"
+  - when: "(c.okved_section in ('F', 'L') or (c.okved_name and 'застрой' in c.okved_name.lower())) and x.money_gets_dearer"
     status: high_risk
     level: medium
     channel: Спрос, зависящий от кредита и ипотеки
     because: "Строительство и недвижимость зависят от доступности ипотеки и проектного финансирования"
     uses: [okved_section]
 relevance:
-  - {when: "True", weight: 0.25, why: "Ставка влияет на стоимость денег для любого бизнеса", uses: []}
+  # v3 (held-out 29.11, разбор 39 ложных карточек и пропусков): решение или сигнал о ставке касается всех (Kimi: «банки готовы инвестировать при смягчении
+  # ДКП» — 48 из 62); упоминание сохранённой ставки в новости о курсе — почти нет (10 из 84)
+  - {when: "t.direction in ('up', 'down') or t.signal in ('tighter', 'softer')", weight: 0.4, why: "Ставка влияет на стоимость денег для любого бизнеса", uses: []}
+  # v4: только при известном сохранении. Раньше срабатывало и при direction = unknown (извлечён один уровень ставки):
+  # балл 0,344 при пороге 0,30 без единого канала влияния (ревью 29.11)
+  - {when: "(t.direction == 'hold' or (t.rate_change_pp == 0 and t.direction not in ('up', 'down'))) and t.signal not in ('tighter', 'softer')", weight: 0.1, why: "Ставка не меняется", uses: []}
   - {when: "c.has_credit", weight: 0.35, why: "Есть кредитные продукты", uses: [has_credit]}
   - {when: "c.has_leasing", weight: 0.15, why: "Есть лизинг", uses: [has_leasing]}
-  - {when: "c.okved_section in ('F', 'L')", weight: 0.2, why: "Отрасль зависит от ипотеки и проектного финансирования", uses: [okved_section]}
+  # v3: и заказчик-застройщик (71.12.2, раздел M): Kimi считает ипотеку и ставку его каналом
+  - {when: "(c.okved_section in ('F', 'L') or (c.okved_name and 'застрой' in c.okved_name.lower()))", weight: 0.2, why: "Отрасль зависит от ипотеки и проектного финансирования", uses: [okved_section]}
   - {when: "c.has_deposit", weight: 0.1, why: "Есть депозиты", uses: [has_deposit]}
 bank_query: ключевая ставка прогноз ЦБ РФ на конец года пауза снижение
 card_guidance: >

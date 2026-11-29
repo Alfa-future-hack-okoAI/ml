@@ -5,7 +5,7 @@
 ```bash
 cp .env.example .env      # вписать LLM_API_KEY; RabbitMQ — из News-Collector-Service
 uv sync && uv run python -X utf8 -m alfa_ml.api     # Swagger: http://localhost:8090/docs
-uv run python -X utf8 -m pytest -q tests             # 48 офлайн-тестов, из них 19 атак (нужны CSV организаторов)
+uv run python -X utf8 -m pytest -q tests             # 159 офлайн-тестов, из них 22 атаки (нужны CSV организаторов)
 ```
 
 **Без ключа** (после дедлайна ключ отключают) сервис стартует в режиме replay: карточки, разборы новостей и ответы моделей, полученные вживую, берутся из `snapshot/`, окно ленты считается от самой свежей новости с карточкой. Новые новости разбираются по ключевым словам, новые карточки собираются правилами (`generated_by: rules`: факты и позиция банка — дословные цитаты, последствия не оцениваются), чат отвечает поиском по источникам с пометкой. Готовую карточку модели пересборка без модели не затирает. CSV организаторов нужны в `От организаторов данные для участников/` (или `DATA_DIR`).
@@ -19,14 +19,14 @@ curl "localhost:8090/api/news/feed?companyId=U_26030&period=7d"
 
 ML-сервис — одна из частей «ОкоAI». Он работает в двух сборках.
 
-- **Серверный стенд** на Cloud.ru, [Deployment](https://github.com/Alfa-future-hack-okoAI/Deployment). Образ ML собирает CI этого репозитория после слияния в `main` и выкладывает сам ([ci/DEPLOYMENT.md](ci/DEPLOYMENT.md)). Здесь ML получает события Account и новости через RabbitMQ. Готовые карточки забирает Business-Impact-Service и отдаёт интерфейсу. Swagger ML: <https://api.alfa-future-hack-okoai.ru/api/ml-service/docs>.
-- **Демосборка** [product](https://github.com/Alfa-future-hack-okoAI/product): фронтенд читает ML напрямую через nginx (`/api/news/*`, `/api/ai/chat`). Вход — телефон и пароль демо-пользователя Account-Service. В снимке есть карточки для компаний пользователей `F_15022`, `F_25423`, `F_82640`, `F_46878`, `F_34348`.
+- **Серверный стенд** на Cloud.ru, [Deployment](https://github.com/Alfa-future-hack-okoAI/Deployment). Образ ML собирает CI этого репозитория после слияния в `main-final` и выкладывает сам ([ci/DEPLOYMENT.md](ci/DEPLOYMENT.md)). Здесь ML получает события Account и новости через RabbitMQ. Готовые карточки забирает Business-Impact-Service и отдаёт интерфейсу; вопросы чата передаёт Insight-Service. Swagger ML: <https://api.alfa-future-hack-okoai.ru/api/ml-service/docs>.
+- **Демосборка** [product](https://github.com/Alfa-future-hack-okoAI/product), ветка `main-final`: фронтенд обращается к Business-Impact-Service и Insight-Service, а не к ML ([как данные доходят до экрана](docs/INTEGRATION.md#как-данные-ml-доходят-до-экрана)). Вход — телефон и пароль демо-пользователя Account-Service. В снимке есть карточки для компаний пользователей `F_15022`, `F_25423`, `F_82640`, `F_46878`, `F_34348`.
 
 Контракты обеих сборок — в [docs/INTEGRATION.md](docs/INTEGRATION.md), общая документация проекта — в [Docs](https://github.com/Alfa-future-hack-okoAI/Docs).
 
 ## Сценарий проверки ML-сервиса (10 минут, без ключа)
 
-CSV организаторов положить в `От организаторов данные для участников/` (или указать `DATA_DIR`): без них не считаются признаки демо-компаний и 6 из 48 тестов падают с FileNotFoundError.
+CSV организаторов положить в `От организаторов данные для участников/` (или указать `DATA_DIR`): без них не считаются признаки демо-компаний и 38 из 159 тестов падают. Синтетические CSV для тестов делает `python ci/prepare_test_data.py <папка>` ([ci/DEPLOYMENT.md](ci/DEPLOYMENT.md)).
 
 1. `docker compose up -d --build`, затем `curl localhost:8090/health` — `"llm_mode": "replay"`.
 2. Лента компании с метками и сюжетами: `curl "localhost:8090/api/news/feed?companyId=U_26030&period=7d"`. У элемента — `status` («Высокий риск», «Возможность», …), `rank` 1–10, `sameEvent` — другие публикации о том же событии.
@@ -56,7 +56,8 @@ CSV организаторов положить в `От организатор�
 |---|---|
 | [docs/INTEGRATION.md](docs/INTEGRATION.md) | Для интеграции: очереди, HTTP API, поля ответов, что расходится с контрактами команды |
 | [docs/PIPELINE.md](docs/PIPELINE.md) | Схема работы сервиса, примеры данных, API, слабые места |
-| [docs/QUALITY.md](docs/QUALITY.md) | Метрики качества и процесс мониторинга; офлайн-оценки — [docs/quality/](docs/quality/) |
+| [docs/CHANGES.md](docs/CHANGES.md) | Что изменилось после онлайн-этапа: было, стало, зачем, коммит и тест; что сделано по замечаниям жюри |
+| [docs/QUALITY.md](docs/QUALITY.md) | Метрики качества и процесс мониторинга; проверка отбора на отложенных новостях — [docs/quality/heldout_eval_old.md](docs/quality/heldout_eval_old.md); офлайн-оценки — [docs/quality/](docs/quality/) |
 | `alfa_ml/` | Код сервиса: контракты, конвейер, агент, API, потребитель очереди |
 | `templates/` | Шаблоны событий (YAML): когда применять, таблица, правила, ранжирование |
 | `features/` | Признаки компании — таблица метрик (YAML): формула над сырыми полями, источник, описание |
@@ -71,7 +72,7 @@ CSV организаторов положить в `От организатор�
 | [V2.md](V2.md) | Архитектура команды V2 в Markdown |
 | [аналоги/ANALOGS.md](аналоги/ANALOGS.md) | Как похожие продукты решают задачу «новости → выводы для компании» |
 | `аналитика_md/` | Распознанные аналитические материалы Альфа-Банка (9 отчётов, 64 страницы) |
-| `tools/` | Распознавание отчётов, снимок для replay, офлайн-оценки отбора и карточек |
+| `tools/` | Распознавание отчётов, снимок для replay, офлайн-оценки отбора (`eval_heldout.py`, `eval_ranking.py`, `eval_match.py`), разбора и карточек; остаток лимита моделей на шлюзе — `llm_budget.py` |
 
 ## Аналитика Альфа-Банка: два слоя на каждую страницу
 

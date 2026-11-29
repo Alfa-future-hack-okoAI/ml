@@ -1,18 +1,54 @@
 """Модульность и прозрачность: реестр признаков, контекст из Account-Service, правки пользователя,
 проверка шаблонов и признаков, карточки по запросу (без LLM и RabbitMQ)."""
+import asyncio
 import json
 import uuid
 from datetime import datetime, timezone
 
 import pytest
 
-from alfa_ml import config, data, features, pipeline, service, store
+from alfa_ml import config, consumer, data, features, pipeline, service, store
 from alfa_ml import templates as tpl
 from alfa_ml.contracts import AiPreparationRequested, ProcessedArticle, TableValue, TemplateHit
 
 EVENT = json.loads((config.ROOT / "examples" / "10_ai_preparation_requested.json").read_text(encoding="utf-8"))
 UID = EVENT["company_id"]
 EXT = EVENT["context"]["company"]["external_id"]   # U_*: под ним лежит снимок карточек и спрашивает сборка product
+
+
+def test_zero_budget_disables_local_spending_check(monkeypatch):
+    monkeypatch.setattr(service.llm, "spent_today", lambda: 301)
+    monkeypatch.setattr(service, "BUDGET_RUB", 300)
+    assert not service._budget_left()
+    monkeypatch.setattr(service, "BUDGET_RUB", 0)
+    assert service._budget_left()
+
+
+def test_daily_consumer_uses_a_separate_parallel_pool(monkeypatch):
+    calls = {}
+
+    async def capture(name, setup, *, prefetch_count=1):
+        calls[name] = prefetch_count
+        if name == "account-daily":
+            assert setup.keywords["executor"]._max_workers == 8
+
+    monkeypatch.setattr(config, "ACCOUNT_RABBITMQ_ENABLED", True)
+    monkeypatch.setattr(config, "ACCOUNT_DAILY_CONCURRENCY", 8)
+    monkeypatch.setattr(consumer, "_loop", capture)
+    asyncio.run(consumer.run())
+    assert calls == {"news": 1, "account": 1, "account-daily": 8}
+
+
+def test_daily_story_grouping_reuses_unchanged_news_window(monkeypatch):
+    calls = []
+    monkeypatch.setattr(store, "articles", lambda *args, **kwargs: [])
+    monkeypatch.setattr(service.stories, "group", lambda articles: calls.append(articles) or {})
+    slot = datetime(2031, 1, 1, tzinfo=timezone.utc)
+    first = service._daily_corpus(168, slot, 10, ())
+    assert service._daily_corpus(168, slot, 10, ()) is first
+    assert len(calls) == 1
+    assert service._daily_corpus(168, slot, 11, ()) is not first
+    assert len(calls) == 2
 
 
 def test_csv_features_have_formula_and_source():
@@ -87,12 +123,20 @@ REQ_ML = json.loads((config.ROOT / "tests" / "contracts" / "company.ai-preparati
 
 def test_prepare_answers_by_account_contract(monkeypatch):
     """Ответ — строго по JSON-схеме Account-Service; повтор запроса — тот же ответ; кэш по смысловому ключу."""
+    from copy import deepcopy
     import jsonschema
+    request = deepcopy(EVENT)
+    uid = str(uuid.uuid4())
+    external_id = f"U_{uuid.uuid4().int % 1_000_000}"
+    request.update(company_id=uid, event_id=str(uuid.uuid4()), request_id=str(uuid.uuid4()),
+                   occurred_at=datetime.now(timezone.utc).isoformat())
+    request["context"]["company"]["external_id"] = external_id
     a = ProcessedArticle(news_id="n-prep", event_id="n-prep", title="Налог для оптовой торговли", url=None,
                          published_at=datetime.now(timezone.utc), source="test", summary="s", importance=4,
                          okved_sections=["G"],
                          templates=[TemplateHit(template_id="regulation", template_version=1, confidence=1.0,
-                                                table=[TableValue(name="burden", value="more", source_ids=["news:n-prep:s1"])])])
+                                                table=[TableValue(name="burden", value="more", source_ids=["news:n-prep:s1"]),
+                                                       TableValue(name="sectors", value="все отрасли", source_ids=["news:n-prep:s1"])])])
     store.save_article(a)
     built = []
 
@@ -101,39 +145,41 @@ def test_prepare_answers_by_account_contract(monkeypatch):
                           level="medium", score=0.6, what_happened=[], why_important=[], consequences=[], actions=[],
                           bank_view=[], channels=pipeline.channels(art, uid, data.context(uid)[0]), factors=[], sources={},
                           company_features=data.context(uid)[2], disclaimer="", trace=[], created_at=datetime.now(timezone.utc),
-                          context_version=data.context_version(uid))
+                          context_version=data.context_version(uid), version=prev.version + 1 if prev else 1)
         built.append(c.card_id)
         return c
     monkeypatch.setattr(pipeline, "build_card", fake_build)
-    body, res = service.prepare(AiPreparationRequested(**EVENT))
+    body, res = service.prepare(AiPreparationRequested(**request))
     jsonschema.validate(body, FINISHED_SCHEMA)
-    assert body["event_type"] == "company.ai-preparation.completed" and body["request_id"] == EVENT["request_id"]
-    assert body["company_id"] == UID                                 # Account получает свой UUID
-    assert res["card_ids"] == [f"card_n-prep_{UID}"] and res["company_id"] == UID   # BI сверяет company_id с UUID
-    shown = service.render_result(res, EVENT["requested_by"])
+    assert body["event_type"] == "company.ai-preparation.completed" and body["request_id"] == request["request_id"]
+    assert body["company_id"] == uid                                 # Account получает свой UUID
+    assert res["card_ids"] == [f"card_n-prep_{uid}"] and res["company_id"] == uid   # BI сверяет company_id с UUID
+    shown = service.render_result(res, request["requested_by"])
     assert shown["profile"]["preset"] == "CFO" and 1 <= shown["highlights"][0]["rank"] <= 10
     used = shown["highlights"][0]["dataUsed"]
     assert any(r["name"] == "okved_section" and r["value"] == "G" for r in used["companyFeatures"]) and used["rules"][0]["when"]
-    again, _ = service.prepare(AiPreparationRequested(**EVENT))         # повторная доставка того же запроса
+    again, _ = service.prepare(AiPreparationRequested(**request))         # повторная доставка того же запроса
     assert again == body and len(built) == 1
-    ev2 = {**EVENT, "event_id": str(uuid.uuid4()), "request_id": str(uuid.uuid4())}
+    ev2 = {**request, "event_id": str(uuid.uuid4()), "request_id": str(uuid.uuid4())}
     body2, _ = service.prepare(AiPreparationRequested(**ev2))          # новый запрос, тот же смысл — тот же result_id
     assert body2["result"]["result_id"] == body["result"]["result_id"] and body2["event_id"] != body["event_id"]
-    service.apply_company_ops(UID, [{"op": "set_company_field", "field": "seasonality", "value": "Summer/Spring_Peak"}], by="test")
-    ev3 = {**EVENT, "event_id": str(uuid.uuid4()), "request_id": str(uuid.uuid4())}
+    service.apply_company_ops(uid, [{"op": "set_company_field", "field": "seasonality", "value": "Summer/Spring_Peak"}], by="test")
+    ev3 = {**request, "event_id": str(uuid.uuid4()), "request_id": str(uuid.uuid4())}
     body3, _ = service.prepare(AiPreparationRequested(**ev3))          # пользователь уточнил данные — новый результат
     assert body3["result"]["result_id"] != body["result"]["result_id"] and len(built) == 2
-    assert "пик весной и летом" in data.context(UID)[1][f"user:{UID}:seasonality"].text   # код → подпись
+    assert service.render_result(res, request["requested_by"])["highlights"][0]["version"] == 1
+    assert "пик весной и летом" in data.context(uid)[1][f"user:{uid}:seasonality"].text   # код → подпись
     # BI: по UUID — только карточки UUID; product: по U_* — и карточка подготовки этого UUID
-    assert {c.company_id for c in store.cards(UID, 24 * 30)} == {UID}
-    assert f"card_n-prep_{UID}" in {c.card_id for c in store.cards(EXT, 24 * 30)}
+    assert {c.company_id for c in store.cards(uid, 24 * 30)} == {uid}
+    assert f"card_n-prep_{uid}" in {c.card_id for c in store.cards(external_id, 24 * 30)}
 
 
 def test_ml_context_and_excluded_company():
     import jsonschema
     raw = data.raw_from_event(REQ_ML["context"])
     f = features.compute(raw, REQ_ML["company_id"])[0]
-    assert f["is_large"] is True and f["revenue"] == pytest.approx(1580841.0) and f["group_revenue"] == pytest.approx(36887964257.0)
+    # is_large — по собственной выручке (> 15 млрд ₽), не по группе: у этой компании 1,6 млн ₽ при группе 36,9 млрд
+    assert f["is_large"] is False and f["revenue"] == pytest.approx(1580841.0) and f["group_revenue"] == pytest.approx(36887964257.0)
     assert f["buyers"]["total_rub"] == pytest.approx(3985000.0) and f["buyer_concentration"] is True
     ex = json.loads(json.dumps(REQ_ML))
     ex["context"]["ml_context"]["excluded_from_ml"] = True
@@ -141,6 +187,91 @@ def test_ml_context_and_excluded_company():
     body, res = service.prepare(AiPreparationRequested(**ex))
     jsonschema.validate(body, FINISHED_SCHEMA)
     assert res is None and body["error"]["code"] == "EXCLUDED_COMPANY"
+
+
+def test_scheduled_preparation_drains_more_than_five_and_keeps_existing_cards(monkeypatch, request):
+    import jsonschema
+    import sqlite3
+    from copy import deepcopy
+    from types import SimpleNamespace
+
+    db = sqlite3.connect(":memory:")
+    store._db.backup(db)
+    monkeypatch.setattr(store, "_db", db)
+    request.addfinalizer(db.close)
+    now = datetime(2030, 1, 2, 3, tzinfo=timezone.utc)
+    company = str(uuid.uuid4())
+    original = deepcopy(EVENT["context"])
+    original["company"]["external_id"] = "U_919192"
+    accepted = []
+    for index in range(103):
+        article = _art(f"daily-{index:03}", f"Тестовая новость {index}", 0, "key_rate", {"rate_new": index})
+        store.save_article(article.model_copy(update={"published_at": now}))
+        accepted.append(article.event_id)
+    future = _art("daily-future", "Дата позже утреннего запуска", 0, "key_rate", {})
+    store.save_article(future.model_copy(update={"published_at": datetime(2030, 1, 2, 4, tzinfo=timezone.utc)}))
+
+    def card_for(article_id, company_id, *, version=1):
+        return pipeline.Card(card_id=f"card_{article_id}_{company_id}", event_id=article_id, company_id=company_id,
+                             status="high_risk", level="medium", score=0.7, what_happened=[], why_important=[],
+                             consequences=[], actions=[], bank_view=[], channels=[], factors=[], sources={},
+                             disclaimer="", trace=[], created_at=now, version=version,
+                             context_version=EVENT["context_version"])
+
+    native = card_for(accepted[0], company, version=4)
+    legacy = card_for(accepted[1], original["company"]["external_id"], version=3)
+    store.save_card(native, now)
+    store.save_card(legacy, now)
+    monkeypatch.setattr(config, "LLM_MODE", "live")
+    monkeypatch.setattr(pipeline, "match", lambda *args: SimpleNamespace(score=0.9))
+    monkeypatch.setattr(service.stories, "group", lambda articles: {
+        accepted[2]: {"story_id": accepted[1]},
+        accepted[1]: {"story_id": accepted[1]},
+    })
+    built = []
+
+    def build(article, uid):
+        built.append(article.event_id)
+        return card_for(article.event_id, uid)
+
+    monkeypatch.setattr(pipeline, "build_card", build)
+    refresh_id = str(uuid.uuid4())
+    refresh = AiPreparationRequested(**{**EVENT, "company_id": company, "context": original,
+        "event_id": refresh_id, "request_id": refresh_id,
+        "selection": {"scheduled_for": now, "refresh_only": True}})
+    refresh_body, refresh_result = service.prepare(refresh)
+    jsonschema.validate(refresh_body, FINISHED_SCHEMA)
+    assert refresh_result["card_ids"] == []
+    assert service.render_result(refresh_result)["generated_card_count"] == 0
+    assert service.prepare(refresh)[0] == refresh_body
+    assert built == []
+
+    for batch in range(21):
+        request_id = str(uuid.uuid4())
+        request = AiPreparationRequested(**{**EVENT, "company_id": company, "context": original,
+            "event_id": request_id, "request_id": request_id,
+            "selection": {"lookback_hours": 168, "max_news": 5, "scheduled_for": now}})
+        body, result = service.prepare(request)
+        jsonschema.validate(body, FINISHED_SCHEMA)
+        assert len(result["card_ids"]) == (5 if batch < 20 else 0)
+        assert body["result"]["remaining_news"] == max(0, 95 - batch * 5)
+        assert service.prepare(request)[0] == body
+    assert built == accepted[3:]
+    assert store.card(native.card_id) == native
+    assert store.card(legacy.card_id) == legacy
+
+
+def test_company_cards_keep_snapshot_order_when_scores_tie():
+    company = str(uuid.uuid4())
+    now = store.clock()
+    events = ["tie-z", "tie-a"]
+    for event in events:
+        card = pipeline.Card(card_id=f"card_{event}_{company}", event_id=event, company_id=company,
+                             status="high_risk", level="medium", score=0.7, what_happened=[], why_important=[],
+                             consequences=[], actions=[], bank_view=[], channels=[], factors=[], sources={},
+                             disclaimer="", trace=[], created_at=now)
+        store.save_card(card, now)
+    assert [card.event_id for card in store.cards(company)] == events
 
 
 def test_feed_labels_company_news():
@@ -169,7 +300,8 @@ def test_replay_without_key_answers_from_cache_and_falls_back_to_rules(monkeypat
     from alfa_ml.api import app
 
     monkeypatch.setattr(config, "LLM_MODE", "replay")
-    k = llm._key(config.MODELS["chat"] + ("+r" if config.REASONING["chat"] else ""), "s", "u")
+    monkeypatch.setitem(config.REASONING, "chat", "on")
+    k = llm._key(config.MODELS["chat"] + "+r", "s", "u")
     llm._db.execute("insert or replace into cache values (?,?,?,?,?)", (k, "m", '{"ok": 1}', 0, 0))
     assert llm.ask_json("chat", "s", "u")[0] == {"ok": 1}
     with pytest.raises(llm.LLMError):
@@ -204,6 +336,52 @@ def test_stories_merge_same_event_by_template_table_not_by_topic():
     assert g["a"]["story_id"] == g["b"]["story_id"] == "a" and "rate_new=14.0" in g["b"]["why"]
     assert "c" not in g and "d" not in g and "e" not in g
     assert g["g"]["story_id"] == "f" and "почти тот же текст" in g["g"]["why"]
+
+
+def test_stories_merge_retelling_with_incomplete_table():
+    """Пересказ решения ЦБ без уровня ставки — то же событие, если извлечённое не противоречит и публикации рядом."""
+    from alfa_ml import stories
+    rate = {"rate_new": 16.5, "rate_change_pp": -0.5, "direction": "down"}
+    arts = [
+        _art("a", "Банк России снизил ключевую ставку до 16,5% годовых", 0, "key_rate", rate),
+        _art("b", "Банк России снизил ключевую ставку и обновил прогноз", 3, "key_rate", {**rate, "rate_new": None}),
+        _art("c", "Банк России повысил ключевую ставку и обновил прогноз", 3, "key_rate",
+             {**rate, "rate_new": None, "direction": "up"}),                                     # противоречит
+        _art("d", "Банк России снизил ключевую ставку: обзор недели", 20, "key_rate", {**rate, "rate_new": None}),  # > 12 ч
+    ]
+    g = stories.group(arts)
+    assert g["b"]["story_id"] == "a" and "таблица неполная" in g["b"]["why"]
+    assert "c" not in g and "d" not in g
+
+
+def test_stories_do_not_merge_near_duplicate_text_with_conflicting_partial_keys():
+    from alfa_ml import stories
+
+    a = _art("a", "Банк России снизил ключевую ставку до 16,5%", 0, "key_rate",
+             {"rate_new": 16.5, "rate_change_pp": None, "direction": "down"})
+    b = _art("b", "Банк России снизил ключевую ставку до 16,5%", 1, "key_rate",
+             {"rate_new": 16.5, "rate_change_pp": None, "direction": "up"})
+
+    assert stories.same_event(a, b) is None
+    assert stories.group([a, b]) == {}
+
+
+def test_stories_do_not_merge_opposite_price_moves_through_incomplete_table():
+    from alfa_ml import stories
+
+    arts = [
+        _art("partial", "Нефть Brent изменилась в цене на биржевых торгах", 0,
+             "commodities", {"commodity": "нефть"}, ("Brent",)),
+        _art("up", "Котировки нефти Brent выросли на биржевых торгах после новостей о поставках", 1,
+             "commodities", {"commodity": "нефть", "price_move": "up"}, ("Brent",)),
+        _art("down", "Нефть Brent подешевела на биржевых торгах из-за снижения спроса", 2,
+             "commodities", {"commodity": "нефть", "price_move": "down"}, ("Brent",)),
+    ]
+    assert stories.same_event(arts[0], arts[1])
+    assert stories.same_event(arts[0], arts[2])
+    grouped = stories.group(arts)
+    assert grouped["up"]["story_id"] == "partial"
+    assert "down" not in grouped
 
 
 def test_feedback_counts_in_quality_report():
@@ -250,6 +428,7 @@ def test_rules_card_without_llm(monkeypatch):
     card = pipeline.build_card(a, data.demo_companies()[0])
     assert card.generated_by == "rules" and card.what_happened and all(c.verified for c in card.what_happened + card.bank_view)
     assert card.consequences and card.actions and any(t.step == "rules_card" for t in card.trace)
+    assert all(source in card.sources for factor in card.factors for source in factor.source_ids)
 
 
 def test_regenerate_without_model_returns_summary(monkeypatch):
@@ -263,7 +442,156 @@ def test_regenerate_without_model_returns_summary(monkeypatch):
     assert r.status_code == 200 and {"counters", "highlights", "company"} <= set(r.json())
 
 
-def test_feed_actions_hide_and_pin():
+@pytest.mark.parametrize("slow_first_pass", [True, False])
+def test_refinement_keeps_first_card_when_recheck_cannot_finish(monkeypatch, slow_first_pass):
+    from alfa_ml import llm
+    from alfa_ml.contracts import CollectedNews
+
+    now = 0.0
+    drafted = 0
+    checked = 0
+    monkeypatch.setattr(pipeline.time, "monotonic", lambda: now)
+
+    def fake_ask(name, **context):
+        nonlocal now, drafted, checked
+        assert context["deadline"] <= pipeline.CARD_GENERATION_SECONDS
+        if name == "card":
+            drafted += 1
+            source = context["news"][0]
+            draft = {"what_happened": [{"text": f"Черновик {drafted}", "kind": "fact", "quote": source.text,
+                                        "source_ids": [source.id]}]}
+            if drafted == 1:
+                draft["why_important"] = [{"text": "Вывод без источника", "kind": "ai"}]
+            return draft, {"model": "test-draft", "cached": False}
+        if name == "check":
+            checked += 1
+            if checked == 2:
+                raise llm.LLMError("провайдер проверки не ответил")
+            if slow_first_pass:
+                now = 100.0
+            return {"verdicts": [{"i": 0, "grounded": True}]}, {"model": "test-check"}
+        assert name == "bank_query"
+        return {}, {}
+
+    monkeypatch.setattr(pipeline, "ask", fake_ask)
+    article = pipeline.rules_article(CollectedNews(
+        id="refinement-news", source="manual", external_id="refinement-news", title="ЦБ повысил ставку",
+        content="Банк России повысил ключевую ставку до 16% годовых.", published_at=datetime.now(timezone.utc),
+    ))
+    card = pipeline.build_card(article, data.demo_companies()[0])
+    assert card.what_happened[0].text == "Черновик 1"
+    assert drafted == checked == (1 if slow_first_pass else 2)
+
+
+def test_expired_generation_budget_never_calls_provider(monkeypatch):
+    import time
+    from alfa_ml import llm
+
+    monkeypatch.setattr(config, "LLM_MODE", "live")
+    monkeypatch.setattr(llm._client.chat.completions, "create", lambda **kwargs: pytest.fail("Provider called"))
+    with pytest.raises(llm.LLMError, match="время на генерацию истекло"):
+        llm.ask_json("card", "test", "expired-budget", deadline=time.monotonic() - 1)
+
+
+def test_chat_routes_and_answers_within_the_same_deadline(monkeypatch):
+    from alfa_ml import llm
+
+    now = 100.0
+    deadlines = []
+
+    def ask(name, *, deadline, **context):
+        nonlocal now
+        deadlines.append(deadline)
+        if name == "chat_router":
+            now = deadline
+            return {"class": "question"}, {}
+        assert name == "chat_answer" and deadline == now
+        raise llm.LLMError("время на генерацию истекло")
+
+    monkeypatch.setattr(service.time, "monotonic", lambda: now)
+    monkeypatch.setattr(pipeline, "ask", ask)
+    uid = data.demo_companies()[0]
+    answer = service.chat(uid, store.profile("chat-deadline"), "Что будет со ставкой?")
+    assert deadlines == [100.0 + service.CHAT_GENERATION_SECONDS] * 2
+    assert answer["generated_by"] == "rules"
+
+
+def test_low_reasoning_is_sent_and_cached_separately(monkeypatch):
+    from types import SimpleNamespace
+    from alfa_ml import llm
+
+    options = []
+
+    def complete(*, extra_body, **kwargs):
+        options.append(extra_body)
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content='{"ok":true}'))],
+                               usage=SimpleNamespace(cost=0, total_tokens=3))
+
+    monkeypatch.setattr(config, "LLM_MODE", "live")
+    monkeypatch.setattr(llm._client.chat.completions, "create", complete)
+    monkeypatch.setitem(config.REASONING, "card", "low")
+    llm.ask_json("card", "test", "test-reasoning-cache")
+    assert llm.ask_json("card", "test", "test-reasoning-cache")[1]["cached"]
+    monkeypatch.setitem(config.REASONING, "card", "off")
+    llm.ask_json("card", "test", "test-reasoning-cache")
+    assert options == [{"reasoning": {"effort": "low"}}, {"reasoning": {"enabled": False}}]
+
+
+@pytest.mark.parametrize("mode", ["replay", "live"])
+def test_keeps_existing_analysis_when_auto_preparation_uses_rules(monkeypatch, mode):
+    from datetime import timedelta
+    from alfa_ml.contracts import Card
+
+    monkeypatch.setattr(config, "LLM_MODE", mode)
+    now = store.clock()
+    company_id, external_id = str(uuid.uuid4()), "U_919191" if mode == "replay" else "U_919192"
+    store.save_company(company_id, external_id, None, {})
+    archived = Card(card_id=f"{mode}-test-llm", event_id="same-news", company_id=external_id,
+                    status="high_risk", level="high", score=0.8, what_happened=[], why_important=[],
+                    consequences=[], actions=[], bank_view=[], channels=[], factors=[], sources={},
+                    disclaimer="", trace=[], created_at=now - timedelta(minutes=1))
+    fallback = archived.model_copy(update={"card_id": f"{mode}-test-rules", "company_id": company_id,
+                                          "generated_by": "rules", "created_at": now})
+    store.save_card(archived, now)
+    store.save_card(fallback, now)
+    assert [card.card_id for card in store.cards(external_id)] == [archived.card_id]
+    assert [card.card_id for card in store.cards(company_id)] == [fallback.card_id]
+    updated = fallback.model_copy(update={"generated_by": "llm", "version": 2})
+    store.save_card(updated, now)
+    assert store.cards(external_id) == [updated]
+
+
+def test_new_live_preparation_retries_card_created_when_model_was_unavailable(monkeypatch):
+    from alfa_ml import roles
+
+    article = _art("retry-preparation", "Банк России сохранил ставку", 0, "key_rate", {"rate_new": 14.0})
+    request = AiPreparationRequested(**{**EVENT, "company_id": str(uuid.uuid4()), "request_id": str(uuid.uuid4())})
+    monkeypatch.setattr(service, "_pick", lambda *args: ([(None, article)], []))
+    monkeypatch.setattr(roles, "get", lambda *args: {})
+    drafts = []
+
+    def build(art, uid, instruction, prev):
+        card = pipeline.Card(card_id=f"card_{art.event_id}_{uid}", event_id=art.event_id, company_id=uid,
+                             status="high_risk", level="medium", score=0.6, what_happened=[], why_important=[],
+                             consequences=[], actions=[], bank_view=[], channels=[], factors=[], sources={},
+                             disclaimer="", trace=[], created_at=datetime.now(timezone.utc),
+                             context_version=data.context_version(uid), version=prev.version + 1 if prev else 1,
+                             generated_by="llm" if prev else "rules")
+        drafts.append(card)
+        return card
+
+    monkeypatch.setattr(pipeline, "build_card", build)
+    monkeypatch.setattr(config, "LLM_MODE", "live")
+    first, initial_result = service.prepare(request)
+    assert service.prepare(request)[0] == first and len(drafts) == 1
+    second, new_result = service.prepare(request.model_copy(update={"request_id": str(uuid.uuid4())}))
+    assert second["result"]["result_id"] != first["result"]["result_id"]
+    assert [card.generated_by for card in drafts] == ["rules", "llm"]
+    assert service.render_result(initial_result)["highlights"][0]["version"] == 1
+    assert service.render_result(new_result)["highlights"][0]["version"] == 2
+
+
+def test_feed_actions_hide_and_pin(monkeypatch):
     """Меню новости: «скрыть» убирает её из ленты пользователя, «вернуть» — возвращает; у другого пользователя без изменений."""
     from fastapi.testclient import TestClient
 
@@ -271,7 +599,9 @@ def test_feed_actions_hide_and_pin():
 
     c = TestClient(app)
     uid = data.demo_companies()[0]
-    store.save_article(_art("n-hide", "Банк России сохранил ключевую ставку", 0, "key_rate", {"rate_new": 14.0}))
+    article = _art("n-hide", "Банк России сохранил ключевую ставку", 0, "key_rate", {"rate_new": 14.0})
+    monkeypatch.setattr(config, "AS_OF", article.published_at.isoformat())
+    store.save_article(article)
     ids = lambda user: [x["id"] for x in c.get("/api/news/feed", params={"companyId": uid, "userId": user, "period": "30d",
                                                                           "scope": "all", "collapse": False}).json()]
     assert "n-hide" in ids("u1")
@@ -334,6 +664,40 @@ def test_role_view_drops_invented_numbers_and_foreign_sources(monkeypatch):
     assert roles.get(card, p) == v and roles.get(card.model_copy(update={"version": 2}), p) is None
 
 
+
+def test_old_role_view_gets_brief_in_background(monkeypatch):
+    """Надстройка, построенная до плашки (нет ключа brief), получает плашку при следующей подготовке; надстройка
+    роли заново не строится, а неудачная плашка (None) не запрашивается повторно."""
+    from alfa_ml import roles
+    from alfa_ml.contracts import Card, Claim, Sentence
+
+    src = Sentence(id="news:y:s1", kind="news", doc="interfax", text="Банк России сохранил ставку 14%.")
+    card = Card(card_id="card_brief_old", event_id="e", company_id=UID, status="high_risk", level="low", score=0.5,
+                what_happened=[Claim(text="ЦБ сохранил ставку 14%", kind="fact", source_ids=["news:y:s1"])],
+                why_important=[], consequences=[], actions=[], bank_view=[], channels=[], factors=[],
+                sources={src.id: src}, company_features=[], disclaimer="", trace=[], created_at=datetime.now(timezone.utc))
+    p = store.profile("u:brief", "TREASURER")
+    old = {"role": p.role, "title": p.title, "forYou": [{"text": "Долг не подешевеет", "kind": "ai", "source_ids": ["news:y:s1"]}],
+           "actions": [{"text": "Проверьте график платежей", "kind": "ai", "source_ids": ["news:y:s1"]}]}
+    store.save_role_view(card.card_id, card.version, p.role, old)
+    calls = []
+
+    def ask(name, **k):
+        calls.append(name)
+        return {"whatHappened": "ЦБ сохранил ставку", "action": "Проверьте дату пересмотра ставки"}, {"model": "m"}
+    monkeypatch.setattr(pipeline, "ask", ask)
+    monkeypatch.setattr(config, "LLM_MODE", "live")
+    started = []
+    monkeypatch.setattr(roles.threading, "Thread", lambda target, daemon: started.append(target) or type("T", (), {"start": lambda self: None})())
+    roles.prepare_async([card], p)
+    started.pop()()
+    assert calls == ["card_brief"]
+    v = roles.get(card, p)
+    assert v["brief"]["action"] == "Проверьте дату пересмотра ставки" and v["forYou"] == old["forYou"]
+    store.save_role_view(card.card_id, card.version, p.role, {**old, "brief": None})
+    roles.prepare_async([card], p)
+    assert not started and calls == ["card_brief"]
+
 def test_chat_retry_waits_for_running_answer(monkeypatch):
     """Туннель рвёт соединение раньше, чем готов ответ, и фронтенд повторяет запрос: повтор ждёт идущий расчёт,
     а не запускает второй."""
@@ -346,7 +710,7 @@ def test_chat_retry_waits_for_running_answer(monkeypatch):
 
     calls = []
 
-    def slow_chat(company_id, p, message, card_id=None):
+    def slow_chat(company_id, p, message, card_id=None, history=None, *, event_id=None):
         calls.append(message)
         time.sleep(0.5)
         return {"content": "ответ", "trace": []}
@@ -362,6 +726,22 @@ def test_chat_retry_waits_for_running_answer(monkeypatch):
     assert r.status_code == 200 and r.json()["content"] == "ответ" and calls == ["вопрос для повтора"]
 
 
+def test_chat_same_message_after_other_turn_is_new(monkeypatch):
+    """Прогон 28.11: второе «применить» к новому черновику получало ответ на первое, черновик не сохранялся."""
+    from fastapi.testclient import TestClient
+
+    from alfa_ml import api
+
+    calls = []
+    monkeypatch.setattr(api.service, "chat", lambda cid, p, message, *a, **k: calls.append(message) or {"content": message, "trace": []})
+    monkeypatch.setattr(api, "_chat_runs", {})
+    monkeypatch.setattr(api, "_chat_last", {})
+    c, cid = TestClient(api.app), data.demo_companies()[0]
+    for msg in ("применить", "применить", "сделай шаблон", "применить"):
+        assert c.post("/api/ai/chat", json={"companyId": cid, "message": msg}).status_code == 200
+    assert calls == ["применить", "сделай шаблон", "применить"]       # сразу повтор — тот же ответ, после реплики — заново
+
+
 def test_chat_finds_card_of_prepared_news():
     """Вопрос по новости из ленты BI: id новости с дефисами, карточка подготовки — под UUID компании и id без дефисов."""
     from alfa_ml import api
@@ -374,3 +754,71 @@ def test_chat_finds_card_of_prepared_news():
     m = api.ChatIn(companyId=UID, message="что это значит", contextFeedItemId=str(nid))
     assert api._context_card(m, EXT) == card.card_id
     assert api._context_card(api.ChatIn(companyId=UID, message="x", contextFeedItemId="нет такой"), EXT) is None
+
+
+def test_stories_do_not_merge_two_empty_tables():
+    """Две сводки Росстата с пустой таблицей demand — разные события, хоть участник и слова общие."""
+    from alfa_ml import stories
+    empty = {"demand_move": "unknown", "inflation_move": "unknown"}
+    arts = [_art("ind", "Росстат: промышленное производство в октябре выросло на 2%", 0, "demand", empty, ("Росстат",)),
+            _art("ret", "Росстат: оборот розницы в октябре вырос на 3%", 1, "demand", empty, ("Росстат",))]
+    assert stories.group(arts) == {}
+    filled = {"demand_move": "up", "inflation_move": "unknown"}
+    arts[1] = _art("ret", "Росстат: промышленное производство в октябре выросло", 1, "demand", filled, ("Росстат",))
+    arts[0] = _art("ind", "Росстат: промышленное производство в октябре выросло на 2%", 0, "demand",
+                   {"demand_move": "up", "inflation_move": None}, ("Росстат",))
+    assert stories.group(arts)["ret"]["story_id"] == "ind"
+
+
+def test_stories_do_not_merge_different_demand_topics_on_shared_enum_and_boilerplate():
+    from alfa_ml import stories
+
+    boilerplate = "По итогам отчетного периода ведомство представило статистические данные о динамике показателей " * 12
+    partial = {"demand_move": "up", "inflation_move": "unknown"}
+    industrial = _art("ind", "Росстат: промышленное производство выросло в октябре", 0,
+                      "demand", partial, ("Росстат",)).model_copy(update={"summary": boilerplate})
+    retail = _art("ret", "Росстат: оборот розницы вырос в октябре", 1,
+                  "demand", partial, ("Росстат",)).model_copy(update={"summary": boilerplate})
+
+    assert stories.group([industrial, retail]) == {}
+
+
+def test_stories_do_not_merge_different_topics_on_near_identical_boilerplate(monkeypatch):
+    from alfa_ml import stories
+
+    industrial = _art("ind", "Росстат: промышленное производство выросло в октябре", 0,
+                      "generic", {"effect": "unknown"}, ("Росстат",)).model_copy(update={"summary": "Общие сведения."})
+    retail = _art("ret", "Росстат: оборот розницы вырос в октябре", 1,
+                  "generic", {"effect": "unknown"}, ("Росстат",)).model_copy(update={"summary": "Общие сведения."})
+    base_words = stories._words
+    boilerplate_words = {f"общий{i}" for i in range(100)}
+    monkeypatch.setattr(stories, "_words", lambda article: base_words(article) | boilerplate_words)
+
+    assert stories.group([industrial, retail]) == {}
+
+
+def test_stories_without_story_key_need_the_same_specific_subject():
+    from alfa_ml import stories
+
+    kazan = _art("kazan", "Аэропорт Казани приостановил работу", 0, "generic", {"effect": "negative"}, ())
+    pskov = _art("pskov", "Аэропорт Пскова приостановил работу", 1, "generic", {"effect": "negative"}, ())
+
+    assert stories.group([kazan, pskov]) == {}
+
+
+def test_stories_merge_reposts_with_template_without_story_key():
+    from datetime import timedelta
+    from alfa_ml import stories
+
+    boilerplate = "По итогам отчетного периода ведомство представило статистические данные о динамике показателей " * 12
+    original = _art("orig", "Росстат: промышленное производство выросло в октябре", 0,
+                    "generic", {}, ("Росстат",)).model_copy(update={"summary": boilerplate})
+    repost = original.model_copy(update={"news_id": "repost", "event_id": "repost",
+                                         "published_at": original.published_at + timedelta(hours=1)})
+    unrelated = _art("retail", "Росстат: оборот розницы вырос в октябре", 1,
+                     "generic", {}, ("Росстат",)).model_copy(update={"summary": boilerplate})
+
+    assert stories.same_event(original, repost)
+    assert stories.group([original, repost])["repost"]["story_id"] == "orig"
+    assert stories.same_event(original, unrelated) is None
+    assert stories.group([original, unrelated]) == {}

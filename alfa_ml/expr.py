@@ -46,7 +46,32 @@ def _share(side: dict, sections) -> float:
     return round(sum(v for k, v in secs.items() if k in sections), 3)
 
 
-FUNCS = {"share": _share, "any_in": lambda a, b: bool(set(a or []) & set(b or [])),
+# Общие слова названий ОКВЭД: по ним «отрасль совпала» не считается («торговля» есть и у топлива, и у автомобилей)
+_GENERIC = {"торго", "оптов", "розни", "деяте", "услуг", "прочи", "облас", "связа", "включ", "други", "подоб",
+            "групп", "собст", "управ", "самоо", "полны", "числе", "основ", "видов", "сфере", "отрас", "секто",
+            "финан",   # «финансовый сектор» в мере для банков и ПАО ≠ «финансовая аренда (лизинг)» (held-out 29.11)
+            "рынок", "рынка", "компа", "предп", "бизне", "произ"}
+_BROAD = re.compile(r"все\w* отрасл|всех отрасл|вся экономик|всей экономик|экономика в целом|"
+                    r"все\w* компани|всех компаний|бизнес в целом|весь бизнес|все\w* налогоплательщик|всех налогоплательщик", re.I)
+
+
+def _stems(text) -> set[str]:
+    return {w[:5] for w in re.findall(r"[а-яё]{5,}", str(text or "").lower())} - _GENERIC
+
+
+def sector_hit(text, okved_name) -> bool:
+    """Названная в новости отрасль совпала с ОКВЭД компании по началу слова: «топливный рынок» — «торговля моторным
+    топливом». Общие слова («торговля», «деятельность», «услуги») не считаются."""
+    return bool(_stems(text) & _stems(okved_name))
+
+
+def broad_sectors(text) -> bool:
+    """Новость о всей экономике: названы «все отрасли», «экономика в целом». Пустое поле — не «все отрасли», а «модель
+    не извлекла»: раньше оно считалось всей экономикой, и мера без таблицы касалась любой компании (held-out 29.11)."""
+    return bool(_BROAD.search(str(text or "")))
+
+
+FUNCS = {"share": _share, "sector_hit": sector_hit, "broad_sectors": broad_sectors, "any_in": lambda a, b: bool(set(a or []) & set(b or [])),
          "num": lambda v, default=0: float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else default,
          "okved_section": okved_section, "bool": bool, "abs": abs, "min": min, "max": max, "round": round, "len": len}
 
