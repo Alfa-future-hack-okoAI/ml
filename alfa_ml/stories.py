@@ -110,7 +110,10 @@ def _compare(a: _StoryTerms, b: _StoryTerms, df: Counter | None) -> str | None:
         return None
     if ((sa[1] == () or sb[1] == ()) and a.partial and b.partial and ea & eb and j >= MIN_WORDS
             and a.at and b.at and abs(a.at - b.at) <= timedelta(hours=PARTIAL_WINDOW_H)
-            and _compatible_keys(a.partial, b.partial)):
+            and _compatible_keys(a.partial, b.partial)
+            # Хотя бы одно поле извлечено у каждой: две сводки Росстата (промышленность, розница) с пустой таблицей
+            # склеивались по общему участнику и похожим словам — «не противоречит» у пустых таблиц ничего не значит.
+            and any(v is not None for v in a.partial) and any(v is not None for v in b.partial)):
         filled = [f"{k}={x if x is not None else y}" for k, x, y in zip(tpl.load_all()[sa[0]].story_key, a.partial, b.partial)
                   if (x if x is not None else y) is not None]
         return (f"шаблон {sa[0]}: таблица неполная, извлечённое не противоречит ({', '.join(filled) or 'полей нет'}); "

@@ -26,3 +26,10 @@ def test_dateline_moscow_is_not_a_region():
 
 def test_city_of_company_matches():
     assert regions.hit(_art(["Сочи"], ["В Сочи открыли порт."]), {"region": "Краснодарский край", "city": "г. Сочи"})
+
+
+def test_dateline_of_any_city_is_not_a_region():
+    c = {"region": "Башкортостан (Республика)", "city": "г. Уфа"}
+    assert not regions.hit(_art(["Уфа"], ["Уфа.", "Минфин разместил ОФЗ на 50 млрд рублей."]), c)
+    assert regions.hit(_art(["Уфа"], ["Уфа.", "В Уфе открыли новый завод."]), c)
+    assert regions.hit(_art(["Башкортостан"], ["Власти республики снизили налог."]), c)   # регион выведен по смыслу

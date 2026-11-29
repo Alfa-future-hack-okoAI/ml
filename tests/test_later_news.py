@@ -34,3 +34,29 @@ def test_jargon_is_caught():
     assert pl.JARGON.search("канал high_risk с уровнем medium")
     assert pl.JARGON.search("по шаблону T1")
     assert not pl.JARGON.search("Рост ставки повышает стоимость кредита")
+
+
+def _demand(nid, title, at, entities=()):
+    sents = [Sentence(id=f"news:{nid}:s{i}", kind="news", doc=title, text=t)
+             for i, t in enumerate([title, f"Подробности: {title.lower()} — по итогам месяца, отраслевые данные."])]
+    return ProcessedArticle(news_id=nid, event_id=nid, title=title, url=None, published_at=at, source="interfax.ru",
+                            summary=title, importance=4, modality="data", sentences=sents, entities=list(entities),
+                            templates=[TemplateHit(template_id="demand", template_version=1, confidence=0.9,
+                                                   table=[TableValue(name="demand_move", value="up"),
+                                                          TableValue(name="inflation_move", value="unknown")])])
+
+
+def test_later_news_needs_common_subject_not_just_template(monkeypatch):
+    hotels = _demand("h", "Загрузка гостиниц Сочи выросла", T0)
+    cars = _demand("e", "Продажи электромобилей выросли", T0 + timedelta(days=3))
+    resort = _demand("r", "Турпоток в Сочи вырос, гостиницы заполнены", T0 + timedelta(days=4))
+    monkeypatch.setattr(store, "articles", lambda **kw: [hotels, cars, resort])
+    got = [x.news_id for x, _ in pl.later_candidates(hotels, T0 + timedelta(days=10))]
+    assert got == ["r"]
+
+
+def test_later_news_keeps_shared_participant(monkeypatch):
+    a = _demand("p1", "Банк России отметил рост деловой активности", T0, entities=["Банк России"])
+    b = _demand("p2", "ЦБ: потребительская активность ускорилась", T0 + timedelta(days=5), entities=["Банк России"])
+    monkeypatch.setattr(store, "articles", lambda **kw: [a, b])
+    assert [x.news_id for x, _ in pl.later_candidates(a, T0 + timedelta(days=10))] == ["p2"]

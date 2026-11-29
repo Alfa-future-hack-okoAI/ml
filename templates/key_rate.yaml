@@ -1,5 +1,5 @@
 id: key_rate
-version: 3
+version: 4
 title: Ключевая ставка и стоимость денег
 description: >
   Решения и сигналы Банка России по ключевой ставке, денежно-кредитной политике, ставкам по кредитам
@@ -57,7 +57,9 @@ relevance:
   # v3 (held-out 29.11, разбор 39 ложных карточек и пропусков): решение или сигнал о ставке касается всех (Kimi: «банки готовы инвестировать при смягчении
   # ДКП» — 48 из 62); упоминание сохранённой ставки в новости о курсе — почти нет (10 из 84)
   - {when: "t.direction in ('up', 'down') or t.signal in ('tighter', 'softer')", weight: 0.4, why: "Ставка влияет на стоимость денег для любого бизнеса", uses: []}
-  - {when: "not (t.direction in ('up', 'down') or t.signal in ('tighter', 'softer'))", weight: 0.1, why: "Ставка не меняется", uses: []}
+  # v4: только при известном сохранении. Раньше срабатывало и при direction = unknown (извлечён один уровень ставки):
+  # балл 0,344 при пороге 0,30 без единого канала влияния (ревью 29.11)
+  - {when: "(t.direction == 'hold' or (t.rate_change_pp == 0 and t.direction not in ('up', 'down'))) and t.signal not in ('tighter', 'softer')", weight: 0.1, why: "Ставка не меняется", uses: []}
   - {when: "c.has_credit", weight: 0.35, why: "Есть кредитные продукты", uses: [has_credit]}
   - {when: "c.has_leasing", weight: 0.15, why: "Есть лизинг", uses: [has_leasing]}
   # v3: и заказчик-застройщик (71.12.2, раздел M): Kimi считает ипотеку и ставку его каналом

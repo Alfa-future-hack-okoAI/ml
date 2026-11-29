@@ -22,6 +22,7 @@ from alfa_ml import config, intake, service, store
 from alfa_ml.contracts import AiPreparationRequested, NewsCollected
 
 log = logging.getLogger("alfa_ml.consumer")
+NEWS_MAX_ATTEMPTS, NEWS_RETRY_DELAY_S = 5, 10   # устойчивая ошибка (битые данные) не крутится в очереди бесконечно
 
 
 async def run():
@@ -95,8 +96,17 @@ async def _news(msg: aio_pika.IncomingMessage, exchange):
                                    "article": article.model_dump(mode="json") if article else None, "story": story,
                                    "cards": res.get("cards", [])}, ensure_ascii=False)
             except Exception as e:
-                store.mark(ev.event_id, ev.news.id, "error", str(e)[:500])
-                log.exception("ошибка обработки %s", ev.event_id)
+                # Сбой может быть временным (база, сеть): сообщение возвращается в очередь. ACK без результата
+                # терял новость — брокер её больше не доставлял, BI не получал news.article.processed.
+                attempt = store.news_attempt(ev.event_id)
+                if attempt < NEWS_MAX_ATTEMPTS:
+                    store.mark(ev.event_id, ev.news.id, "error_retry", f"попытка {attempt}: {str(e)[:480]}")
+                    log.exception("ошибка обработки %s, попытка %s — повтор", ev.event_id, attempt)
+                    await asyncio.sleep(NEWS_RETRY_DELAY_S)
+                    await msg.nack(requeue=True)
+                    return
+                store.mark(ev.event_id, ev.news.id, "error", f"после {attempt} попыток: {str(e)[:480]}")
+                log.exception("ошибка обработки %s после %s попыток — новость пропущена", ev.event_id, attempt)
                 return
             status = "duplicate" if duplicate else "done"
             store.save_news_publication(ev.event_id, body, status)
