@@ -261,7 +261,9 @@ def _prepare(ev: AiPreparationRequested) -> tuple[dict, dict | None]:
     # из запроса, а версия контекста — из Account. Лента по U_* (сборка product) эти карточки тоже видит:
     # store.cards добавляет к U_* карточки его UUID.
     uid = ev.company_id
-    store.save_company(ev.company_id, co.get("external_id"), ev.context_version, data.raw_from_event(ev.context))
+    if not store.save_company(ev.company_id, co.get("external_id"), ev.context_version, data.raw_from_event(ev.context),
+                              ev.occurred_at):
+        log.info("контекст из запроса %s старше сохранённого — анализ по сохранённому", ev.request_id)
     company, ctx_version = data.context(uid)[0], data.context_version(uid)
     if ev.selection.refresh_only:
         return _save_preparation_result(ev, f"daily:{ev.request_id}", ctx_version, "n0", pipeline_version(),

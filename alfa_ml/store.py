@@ -39,8 +39,19 @@ create table if not exists chat_turns (conv text, ts text, role text, content te
 create table if not exists digests (key text primary key, json text, ts text);
 create index if not exists chat_turns_conv on chat_turns (conv, ts);
 """)
+try:   # момент события Account, с которым пришёл контекст: старое событие не перезаписывает новый контекст
+    _db.execute("alter table companies add column occurred_at text")
+except sqlite3.OperationalError:
+    pass
 _lock = threading.RLock()
 _article_revision = 0
+
+
+def utc_iso(dt: datetime) -> str:
+    """Время для колонок SQLite: в UTC и одной длины, чтобы сравнение строк совпадало со сравнением моментов
+    («00:00+03:00» иначе оказывалось позже «22:00+00:00» предыдущего дня). Время без пояса считается UTC."""
+    dt = dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+    return dt.isoformat(timespec="microseconds")
 
 
 def _now():
@@ -382,11 +393,20 @@ def card_history(card_id: str) -> list[Card]:
 
 
 # ── компании: сырые поля из события Account-Service (последний context) ───────
-def save_company(company_id: str, external_id: str | None, context_version: str | None, raw: dict):
-    with _lock:
-        _db.execute("insert or replace into companies values (?,?,?,?,?)",
-                    (company_id, external_id, context_version, json.dumps(raw, ensure_ascii=False, default=str), _now()))
-        _db.commit()
+def save_company(company_id: str, external_id: str | None, context_version: str | None, raw: dict,
+                 occurred_at: datetime | None = None) -> bool:
+    """Контекст компании из события Account. Задания с разными request_id могут обработаться не по порядку:
+    событие старше сохранённого (по occurred_at) контекст не перезаписывает. → записан ли контекст."""
+    at = utc_iso(occurred_at) if occurred_at else None
+    with _lock, _db:
+        cur = _db.execute(
+            "insert into companies (company_id, external_id, context_version, json, ts, occurred_at) values (?,?,?,?,?,?) "
+            "on conflict(company_id) do update set external_id=excluded.external_id, "
+            "context_version=excluded.context_version, json=excluded.json, ts=excluded.ts, occurred_at=excluded.occurred_at "
+            "where excluded.occurred_at is null or companies.occurred_at is null "
+            "or excluded.occurred_at >= companies.occurred_at",
+            (company_id, external_id, context_version, json.dumps(raw, ensure_ascii=False, default=str), _now(), at))
+        return cur.rowcount > 0
 
 
 def company_keys(company_id: str) -> set[str]:
