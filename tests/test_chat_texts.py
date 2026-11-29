@@ -131,7 +131,7 @@ def test_old_cards_get_status_of_new_rule_version(monkeypatch):
     service.store.save_card(card, card.created_at)
     service.store.save_role_view(card.card_id, card.version, "CEO", {"forYou": []})
     fresh = Channel(template_id="key_rate", channel="Стоимость заёмных средств", status="high_risk", level="medium",
-                    because="b", source_ids=["template:key_rate@v3:rule:1"])
+                    because="b", source_ids=[f"template:key_rate@v{service.tpl.load_all()['key_rate'].version}:rule:1"])
     monkeypatch.setattr(service.store, "all_cards", lambda: [service.store.card(card.card_id)])
     monkeypatch.setattr(service.store, "article", lambda e: SimpleNamespace(sentences=[]))
     monkeypatch.setattr(service.data, "context", lambda cid: ({}, {}, []))

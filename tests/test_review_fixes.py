@@ -45,3 +45,20 @@ def test_window_boundary_respects_timezone_of_direct_upload():
     assert "n-tz" not in ids
     assert "n-tz" in {a.news_id for a in store.articles(25, 1, as_of=as_of)}
     assert store.article_counts({"day": 24}, as_of, historical=True)["day"] == len(ids)
+
+
+def _rate_article(nid, table):
+    from alfa_ml.contracts import ProcessedArticle, TableValue, TemplateHit
+    return ProcessedArticle(news_id=nid, event_id=nid, title="Ставка 16,5%", url=None, source="interfax.ru",
+                            summary="Ставка", importance=4, published_at=datetime(2026, 10, 23, tzinfo=timezone.utc),
+                            templates=[TemplateHit(template_id="key_rate", template_version=4, confidence=1.0,
+                                                   table=[TableValue(name=k, value=v) for k, v in table.items()])])
+
+
+def test_unknown_rate_direction_is_not_hold():
+    from alfa_ml import pipeline
+    hold = "key_rate: Ставка не меняется"
+    names = lambda t: {f.name for f in pipeline.match(_rate_article("r", t), "x", {"name": "x", "has_credit": True, "has_leasing": False, "has_deposit": False, "okved_section": "G", "okved_name": "Торговля"}).factors}
+    assert hold not in names({"rate_new": 16.5, "direction": "unknown", "signal": "unknown"})
+    assert hold in names({"rate_new": 16.5, "direction": "hold", "signal": "neutral"})
+    assert hold in names({"rate_new": 16.5, "rate_change_pp": 0, "direction": "unknown"})
